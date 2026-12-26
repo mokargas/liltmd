@@ -25,6 +25,18 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Check user-facing copy
+        shell: bash
+        run: |
+          if git grep -InEi $'\u2014|&mdash;|&#0*8212;|&#x0*2014;' -- \
+            '*.md' '*.html' '*.txt' 'crates/*/src/*' 'crates/*/Cargo.toml' 'packaging' \
+            ':(exclude)crates/*/tests/**' ':(exclude)assets/fonts/**'; then
+            echo '::error::Replace em dashes in public copy with punctuation that fits the sentence.'
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update

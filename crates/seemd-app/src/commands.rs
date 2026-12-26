@@ -556,8 +556,7 @@ date: 2026-12-25
 # A calmer place to write
 
 Seemd keeps the Markdown **exactly as you typed it** while letting you edit it
-visually. Nothing is rewritten behind your back — every change is a small,
-reversible splice.
+visually. Each edit changes only the text you touch. You can undo it at any time.
 
 ## Why another editor?
 
@@ -569,7 +568,7 @@ buffer and sharing one undo history.
 
 ### What is inside
 
-- **Three synchronized views** — source, visual and preview
+- **Three synchronized views**: source, visual and preview
 - **Source-preserving edits** with shared undo and redo
 - Task lists that actually work:
   - [x] Dockable workspace panes
@@ -578,7 +577,7 @@ buffer and sharing one undo history.
 
 1. Open a file or drag one onto the window
 2. Write in the view that suits the moment
-3. Save — atomically, with crash recovery as a safety net
+3. Save your work. Seemd uses atomic saves and keeps crash recovery snapshots.
 
 ## A table of small things
 

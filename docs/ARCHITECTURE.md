@@ -20,7 +20,7 @@ The engine is deliberately independent of egui so it can be tested headlessly (`
 
 ## 2. The document model and edit protocol (`seemd-core`)
 
-### 2.1 `Document` — the single source of truth
+### 2.1 `Document`: the single source of truth
 
 `Document` (`document.rs`) stores the exact Markdown text in a `ropey::Rope`. Nothing in the application re-renders or re-serialises the document; the only way text changes is:
 
@@ -28,7 +28,7 @@ The engine is deliberately independent of egui so it can be tested headlessly (`
 doc.apply(Transaction { label, edits: Vec<TextEdit>, merge_key })? -> revision
 ```
 
-`TextEdit { start, end, text }` replaces the UTF-8 byte range `start..end` with `text`, in pre-transaction coordinates. `Transaction::normalize(len)` sorts edits and rejects out-of-bounds or overlapping ones; `Document::apply` additionally verifies every offset lies on a rope character boundary and is **atomic** — on error nothing has changed.
+`TextEdit { start, end, text }` replaces the UTF-8 byte range `start..end` with `text`, in pre-transaction coordinates. `Transaction::normalize(len)` sorts edits and rejects out-of-bounds or overlapping ones; `Document::apply` additionally verifies every offset lies on a rope character boundary and is **atomic**: on error nothing has changed.
 
 Before applying, `Document` computes the exact inverse edits (`HistoryEntry::inverse_for`). Undo replays the inverse from the end of the document backwards, redo replays the forward edits; both push a new revision and a revision-log entry. Undo depth is capped at 10,000 entries.
 
@@ -45,8 +45,8 @@ provided the previous undo entry has the same key and the clock difference is wi
 
 Every applied transaction (and undo/redo replay) appends `(revision, edits)` to a ring buffer of 512 entries. A view that mirrors the document text asks `doc.changes_since(view_revision)`:
 
-- `Some(edits)` — replay each edit in order onto the mirror (cheap, local);
-- `None` — the view is too far behind (> 512 revisions) and rebuilds from the rope via `doc.write_to(&mut String)`.
+- `Some(edits)`: replay each edit in order onto the mirror (cheap, local);
+- `None`: the view is too far behind (> 512 revisions) and rebuilds from the rope via `doc.write_to(&mut String)`.
 
 This is how the Source mirror, Preview text cache and Visual text cache stay exact without copying the whole document on every keystroke.
 
@@ -125,7 +125,7 @@ A `ParseService` worker thread receives `(doc_id, revision, text)` requests on a
 4. keyboard shortcuts (suppressed while a modal or the recovery prompt is open);
 5. file drag-and-drop (`InputState::raw.dropped_files`);
 6. close-request handling (cancel close and show “Save changes before quitting?” when dirty);
-7. panels: in normal mode — top tab bar (42 px), toolbar (36 px, top or bottom), bottom status bar (26 px), left sidebar (resizable, outline/find), central `egui_dock` area; in focus mode a single full-window pane with a floating “Distraction-free · Esc” hint;
+7. panels: in normal mode: top tab bar (42 px), toolbar (36 px, top or bottom), bottom status bar (26 px), left sidebar (resizable, outline/find), central `egui_dock` area; in focus mode a single full-window pane with a floating “Distraction-free · Esc” hint;
 8. overlays: Settings, Shortcuts, About windows; modals (confirm close, confirm quit, save preset, delete/rename preset, recovery prompt); toasts;
 9. automation capture/benchmark/exit logic and frame-time recording.
 

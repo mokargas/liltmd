@@ -1,4 +1,4 @@
-# AGENTS.md — Working in the Seemd repository
+# AGENTS.md: Working in the Seemd repository
 
 Seemd is a Rust workspace (`cargo`) with three crates. This file tells automated
 agents and contributors how the code is organised, how to build and verify

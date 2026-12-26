@@ -70,9 +70,9 @@ redistribution with software. The full license texts ship next to the fonts:
 
 | Family | Files | License | Copyright / source |
 | --- | --- | --- | --- |
-| Fira Sans | `FiraSans-Regular.ttf`, `FiraSans-Medium.ttf`, `FiraSans-SemiBold.ttf`, `FiraSans-Bold.ttf`, `FiraSans-Italic.ttf`, `FiraSans-MediumItalic.ttf` | SIL OFL 1.1 — `assets/fonts/OFL-FiraSans.txt` | Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A. Source: `google/fonts` (`ofl/firasans`). |
-| Spectral | `Spectral-Regular.ttf`, `Spectral-Medium.ttf`, `Spectral-SemiBold.ttf`, `Spectral-Bold.ttf`, `Spectral-Italic.ttf`, `Spectral-BoldItalic.ttf` | SIL OFL 1.1 — `assets/fonts/OFL-Spectral.txt` | Copyright 2017 The Spectral Project Authors (https://github.com/productiontype/Spectral). Source: `google/fonts` (`ofl/spectral`). |
-| IBM Plex Mono | `IBMPlexMono-Regular.ttf`, `IBMPlexMono-Medium.ttf`, `IBMPlexMono-SemiBold.ttf`, `IBMPlexMono-Bold.ttf`, `IBMPlexMono-Italic.ttf` | SIL OFL 1.1 — `assets/fonts/OFL-IBMPlexMono.txt` | Copyright (c) 2017 IBM Corp. (Reserved Font Name "Plex"). Source: `google/fonts` (`ofl/ibmplexmono`). |
+| Fira Sans | `FiraSans-Regular.ttf`, `FiraSans-Medium.ttf`, `FiraSans-SemiBold.ttf`, `FiraSans-Bold.ttf`, `FiraSans-Italic.ttf`, `FiraSans-MediumItalic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-FiraSans.txt` | Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A. Source: `google/fonts` (`ofl/firasans`). |
+| Spectral | `Spectral-Regular.ttf`, `Spectral-Medium.ttf`, `Spectral-SemiBold.ttf`, `Spectral-Bold.ttf`, `Spectral-Italic.ttf`, `Spectral-BoldItalic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-Spectral.txt` | Copyright 2017 The Spectral Project Authors (https://github.com/productiontype/Spectral). Source: `google/fonts` (`ofl/spectral`). |
+| IBM Plex Mono | `IBMPlexMono-Regular.ttf`, `IBMPlexMono-Medium.ttf`, `IBMPlexMono-SemiBold.ttf`, `IBMPlexMono-Bold.ttf`, `IBMPlexMono-Italic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-IBMPlexMono.txt` | Copyright (c) 2017 IBM Corp. (Reserved Font Name "Plex"). Source: `google/fonts` (`ofl/ibmplexmono`). |
 
 Notes:
 
@@ -109,19 +109,19 @@ The graph is dominated by permissive licenses:
 
 Non-dual / notable transitive licenses worth knowing about:
 
-- `option-ext` 0.2.0 — **MPL-2.0** (pulled in by `dirs`). File-level copyleft;
+- `option-ext` 0.2.0: **MPL-2.0** (pulled in by `dirs`). File-level copyleft;
   unmodified use in a larger work is permitted.
-- `self_cell` 1.3.0 — `Apache-2.0 OR GPL-2.0-only`; Seemd relies on the
+- `self_cell` 1.3.0: `Apache-2.0 OR GPL-2.0-only`; Seemd relies on the
   Apache-2.0 option.
-- `clipboard-win` 5.5.1 and `error-code` 3.4.0 — **BSL-1.0** (Boost Software
+- `clipboard-win` 5.5.1 and `error-code` 3.4.0: **BSL-1.0** (Boost Software
   License, permissive).
-- `libloading` 0.8.9 — **ISC**.
-- `comrak` 1.4.0 — **BSD-2-Clause** (direct dependency).
-- `r-efi` 7.2.0 — `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; Seemd relies on
+- `libloading` 0.8.9: **ISC**.
+- `comrak` 1.4.0: **BSD-2-Clause** (direct dependency).
+- `r-efi` 7.2.0: `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; Seemd relies on
   the MIT/Apache-2.0 options.
-- `epaint_default_fonts` 0.38.1 — `(MIT OR Apache-2.0) AND OFL-1.1 AND
+- `epaint_default_fonts` 0.38.1: `(MIT OR Apache-2.0) AND OFL-1.1 AND
   Ubuntu-font-1.0`.
-- `unicode-*` crates — `Unicode-3.0` (and `Unicode-DFS-2016` for
+- `unicode-*` crates: `Unicode-3.0` (and `Unicode-DFS-2016` for
   `finl_unicode`), permissive Unicode data licenses.
 
 Because many crates are dual-licensed `MIT OR Apache-2.0`, Seemd elects the

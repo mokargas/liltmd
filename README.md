@@ -1,5 +1,9 @@
 # Seemd
 
+[![CI](https://github.com/mokargas/seemd/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mokargas/seemd/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/mokargas/seemd)](https://github.com/mokargas/seemd/releases/latest)
+[![MIT license](https://img.shields.io/github/license/mokargas/seemd)](LICENSE)
+
 Seemd is a native, GPU-accelerated Markdown editor and viewer for Windows, macOS and Linux, written in Rust with `egui`, `eframe` and `wgpu`. It combines the immediacy of a source editor, inline WYSIWYG editing and a fully rendered preview in one dockable workspace, all operating on a single authoritative, source-preserving document buffer.
 
 No Electron, no Tauri, no WebView, no browser engine.
@@ -15,13 +19,13 @@ No Electron, no Tauri, no WebView, no browser engine.
 
 ## Highlights
 
-- **One source-preserving document** — a Rope-backed buffer (`seemd-core`) that never re-serializes Markdown. Every edit is a minimal, validated splice; untouched bytes stay byte-identical, including CRLF endings, trailing spaces, front matter and unsupported syntax.
-- **Three synchronized views** — **Source** (syntax highlighting, line numbers, wrapping), **Visual** (inline WYSIWYG editing) and **Preview** (read-only rendering), each independently dockable, split, tabbed or detached, with synchronized scrolling and shared undo/redo.
-- **Native rich rendering** — real bold/italic faces, tables, task lists, blockquotes, footnotes, YAML front matter, fenced code with syntax highlighting, and native LaTeX math and Mermaid diagrams drawn with the GPU painter.
-- **Contextual WYSIWYG controls** — click any block to edit in place; floating selection toolbar, block drag handles, right-click/block menus, keyboard arrow reordering, a searchable `/` slash menu, direct table cell editing with row/column/alignment operations, task checkboxes and code/math editors.
-- **Dockable workspace** — drag, dock, split, resize, tab and detach panes; six built-in presets (Default, Source, Split, WYSIWYG, Writing, Reading), user presets, persistent layout and reset-to-default.
-- **File integrity** — drag-and-drop and native dialogs, recent files, atomic saves, crash-recovery snapshots, external-change detection with a conflict banner, unsaved-change protection and OS file associations.
-- **Bespoke design system with room to make it yours** — warm paper surfaces, ink typography and a restrained persimmon accent by default; seven built-in theme sets (Seemd, Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub) plus bring-your-own JSON themes; independent light/dark designs; bundled Fira Sans, Spectral and IBM Plex Mono; choose the document typeface (Serif / Sans / Mono), document size, reading width and density, and scale the interface (80–130%) and its chrome density (Compact / Regular / Roomy).
+- **One source-preserving document**: a Rope-backed buffer (`seemd-core`) that never re-serializes Markdown. Every edit is a minimal, validated splice; untouched bytes stay byte-identical, including CRLF endings, trailing spaces, front matter and unsupported syntax.
+- **Three synchronized views**: **Source** (syntax highlighting, line numbers, wrapping), **Visual** (inline WYSIWYG editing) and **Preview** (read-only rendering), each independently dockable, split, tabbed or detached, with synchronized scrolling and shared undo/redo.
+- **Native rich rendering**: real bold/italic faces, tables, task lists, blockquotes, footnotes, YAML front matter, fenced code with syntax highlighting, and native LaTeX math and Mermaid diagrams drawn with the GPU painter.
+- **Contextual WYSIWYG controls**: click any block to edit in place; floating selection toolbar, block drag handles, right-click/block menus, keyboard arrow reordering, a searchable `/` slash menu, direct table cell editing with row/column/alignment operations, task checkboxes and code/math editors.
+- **Dockable workspace**: drag, dock, split, resize, tab and detach panes; six built-in presets (Default, Source, Split, WYSIWYG, Writing, Reading), user presets, persistent layout and reset-to-default.
+- **File integrity**: drag-and-drop and native dialogs, recent files, atomic saves, crash-recovery snapshots, external-change detection with a conflict banner, unsaved-change protection and OS file associations.
+- **Bespoke design system with room to make it yours**: warm paper surfaces, ink typography and a restrained persimmon accent by default; seven built-in theme sets (Seemd, Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub) plus bring-your-own JSON themes; independent light/dark designs; bundled Fira Sans, Spectral and IBM Plex Mono; choose the document typeface (Serif / Sans / Mono), document size, reading width and density, and scale the interface (80–130%) and its chrome density (Compact / Regular / Roomy).
 
 ## Quick start
 
@@ -93,12 +97,12 @@ scripts/          Icon generator and benchmark helper scripts.
 
 ## Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — crates, document model, edit protocol, view architecture, synchronization, persistence, recovery and threading.
-- [docs/DESIGN.md](docs/DESIGN.md) — visual identity, design tokens, typography, components, interaction states and accessibility.
-- [docs/TESTING.md](docs/TESTING.md) — test strategy, Markdown fixtures, automation/QA modes, manual checklists.
-- [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — measured startup, frame times, edit-to-preview latency and memory, plus methodology and limits.
-- [docs/RETRO.md](docs/RETRO.md) — stage-by-stage findings, defects found in screenshots and tests, and improvements made.
-- [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) — every direct dependency, license, rationale, evaluated-and-rejected crates, font licensing and reproducible builds.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates, document model, edit protocol, view architecture, synchronization, persistence, recovery and threading.
+- [docs/DESIGN.md](docs/DESIGN.md): visual identity, design tokens, typography, components, interaction states and accessibility.
+- [docs/TESTING.md](docs/TESTING.md): test strategy, Markdown fixtures, automation/QA modes, manual checklists.
+- [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured startup, frame times, edit-to-preview latency and memory, plus methodology and limits.
+- [docs/RETRO.md](docs/RETRO.md): stage-by-stage findings, defects found in screenshots and tests, and improvements made.
+- [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md): every direct dependency, license, rationale, evaluated-and-rejected crates, font licensing and reproducible builds.
 
 ## Packaging
 
