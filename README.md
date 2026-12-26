@@ -4,6 +4,8 @@ Seemd is a native, GPU-accelerated Markdown editor and viewer for Windows, macOS
 
 No Electron, no Tauri, no WebView, no browser engine.
 
+[Download Seemd](https://github.com/mokargas/seemd/releases/latest) | [Changelog](CHANGELOG.md)
+
 <p align="center">
   <img src="docs/screenshots/light-visual.png" alt="Seemd light theme: visual editor with outline sidebar" width="49%">
   <img src="docs/screenshots/dark-visual.png" alt="Seemd dark theme: visual editor" width="49%">
@@ -26,7 +28,7 @@ No Electron, no Tauri, no WebView, no browser engine.
 Requirements: Rust (`rustc` 1.89 or newer; developed and measured with 1.100), a C++ toolchain for the native dependencies, and on Linux the usual `eframe`/`wgpu` build packages (`libgtk-3-dev`, `libxkbcommon-dev`, `libxcb1-dev`, `libxcb-render0-dev`, `libxcb-shape0-dev`, `libxcb-xfixes0-dev`, `libwayland-dev`, `pkg-config`).
 
 ```bash
-git clone https://github.com/seemd-editor/seemd
+git clone https://github.com/mokargas/seemd
 cd seemd
 cargo build --release -p seemd-app
 ./target/release/seemd            # or target\release\seemd.exe on Windows

@@ -10,7 +10,7 @@ This document describes how Seemd is packaged and installed on each platform, wh
 | macOS | `dist/Seemd.app`, `dist/seemd-<ver>-macos-<arch>.zip`, `dist/seemd-<ver>-macos-<arch>.dmg` | `packaging/macos/bundle.sh` | `CFBundleDocumentTypes` + imported UTI `net.daringfireball.markdown` (md/markdown/mdown/mkd, `text/markdown`), role Editor, rank Default |
 | Linux | `dist/seemd-<ver>-linux-<arch>.tar.gz`, `dist/seemd_<ver>_<debarch>.deb`, optional `.AppImage` | `packaging/linux/package.sh` | `.desktop` entry with `MimeType=text/markdown;text/x-markdown;`, desktop database and icon cache updated by the `.deb` maintainer scripts; AppStream metainfo |
 
-CI (`.github/workflows/ci.yml`) runs the matching script on `windows-latest`, `macos-latest` and `ubuntu-22.04` after the test job and uploads everything under `dist/`.
+CI (`.github/workflows/ci.yml`) runs the matching script on `windows-latest`, `macos-latest` and `ubuntu-22.04` after the test job. It uploads the packages, not the staging directories.
 
 ## 2. Windows
 
@@ -111,4 +111,13 @@ cargo build --release -p seemd-app
 bash packaging/linux/package.sh
 ```
 
-All three scripts read `SEEMD_VERSION` (default `0.1.0`) for output names; on Windows the version is also passed to Inno Setup as `/DSeemdVersion`.
+CI passes the Cargo version to Windows with `-Version` and to macOS and Linux with `SEEMD_VERSION`.
+
+## 7. Publish a GitHub release
+
+1. Set `workspace.package.version` in `Cargo.toml` and run `cargo check --workspace` to refresh `Cargo.lock`. Update the Linux AppStream release entry.
+2. Move the notes from `[Unreleased]` into a new section in [CHANGELOG.md](../CHANGELOG.md), for example `## [0.1.1] - 2027-01-05`. Use `###` for subsections.
+3. Preview the release with `python scripts/release_notes.py 0.1.1`. Commit the changes, push `main`, and check that CI passes.
+4. Tag the tested commit with `git tag -a v0.1.1 -m "Seemd v0.1.1"` and run `git push origin v0.1.1`. Replace `0.1.1` with the actual version throughout.
+
+Only a matching `vX.Y.Z` tag publishes a release. CI checks the notes, runs tests, and builds all three platforms. It publishes the six required downloads and `SHA256SUMS` after the uploads finish. Rerunning the job can resume an interrupted draft but leaves a published release unchanged.

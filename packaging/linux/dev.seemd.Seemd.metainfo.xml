@@ -23,15 +23,15 @@
     <id>seemd.desktop</id>
     <binary>seemd</binary>
   </provides>
-  <url type="homepage">https://github.com/seemd-editor/seemd</url>
-  <url type="bugtracker">https://github.com/seemd-editor/seemd/issues</url>
+  <url type="homepage">https://github.com/mokargas/seemd</url>
+  <url type="bugtracker">https://github.com/mokargas/seemd/issues</url>
   <categories>
     <category>Office</category>
     <category>TextEditor</category>
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" date="2026-12-25">
+    <release version="0.1.0" date="2026-12-27">
       <description>
         <p>First release: source, visual and preview editing, themes, dockable workspace and native packaging.</p>
       </description>

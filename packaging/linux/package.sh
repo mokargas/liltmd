@@ -149,7 +149,7 @@ Version: ${VERSION}
 Section: editors
 Priority: optional
 Architecture: ${DEB_ARCH}
-Maintainer: Seemd Contributors <seemd-editor@users.noreply.github.com>
+Maintainer: Seemd Contributors <mokargas@users.noreply.github.com>
 Installed-Size: $(du -sk "${DEB_ROOT}/usr" | cut -f1)
 Depends: libc6 (>= 2.31), libgcc-s1, libfontconfig1, libgtk-3-0, libwayland-client0, libxcb1, libxkbcommon0
 Recommends: xdg-utils

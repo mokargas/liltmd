@@ -9,7 +9,7 @@
 #define SeemdVersion "0.1.0"
 #endif
 #define SeemdPublisher "Seemd Contributors"
-#define SeemdUrl "https://github.com/seemd-editor/seemd"
+#define SeemdUrl "https://github.com/mokargas/seemd"
 #define SeemdExeName "seemd.exe"
 #define SeemdProgId "Seemd.Markdown"
 
