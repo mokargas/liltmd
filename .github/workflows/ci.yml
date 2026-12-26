@@ -1,0 +1,198 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    name: Format, lint and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libwayland-dev \
+            libssl-dev \
+            pkg-config \
+            libudev-dev \
+            libfontconfig1-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint with Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+  build:
+    name: Package (${{ matrix.os }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: seemd-windows
+          - os: macos-latest
+            artifact: seemd-macos
+          - os: ubuntu-22.04
+            artifact: seemd-linux
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev \
+            libxkbcommon-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libwayland-dev \
+            libssl-dev \
+            pkg-config \
+            libudev-dev \
+            libfontconfig1-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Inno Setup (Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build release binary
+        run: cargo build --release -p seemd-app
+
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1 -InstallInno
+
+      - name: Package for macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash packaging/macos/bundle.sh
+
+      - name: Package for Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash packaging/linux/package.sh
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  licenses:
+    name: Third-party license summary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate third-party license summary
+        run: |
+          cargo metadata --format-version 1 --locked > metadata.json
+          python3 - <<'PY'
+          import collections
+          import json
+
+          with open("metadata.json", encoding="utf-8") as handle:
+              metadata = json.load(handle)
+
+          packages = sorted(
+              metadata["packages"],
+              key=lambda package: (package["name"].lower(), package["version"]),
+          )
+          license_counts = collections.Counter(
+              package.get("license") or "UNKNOWN" for package in packages
+          )
+
+          lines = [
+              "# Third-party license summary",
+              "",
+              "Generated from `Cargo.lock` with `cargo metadata --format-version 1 --locked`.",
+              f"Resolved packages: {len(packages)}",
+              "",
+              "## License counts",
+              "",
+              "| License expression | Packages |",
+              "| --- | ---: |",
+          ]
+          for expression, count in sorted(license_counts.items(), key=lambda item: (-item[1], item[0])):
+              lines.append(f"| {expression} | {count} |")
+
+          lines.extend(
+              [
+                  "",
+                  "## Packages",
+                  "",
+                  "| Package | Version | License |",
+                  "| --- | --- | --- |",
+              ]
+          )
+          for package in packages:
+              license_text = package.get("license") or "UNKNOWN"
+              lines.append(f"| {package['name']} | {package['version']} | {license_text} |")
+
+          with open("third-party-licenses.md", "w", encoding="utf-8") as handle:
+              handle.write("\n".join(lines) + "\n")
+          PY
+          rm -f metadata.json
+
+      - name: Upload license summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: third-party-licenses.md
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Seemd
+GenericName=Markdown Editor
+Comment=Native, GPU-accelerated Markdown editor and viewer
+Exec=seemd %F
+TryExec=seemd
+Icon=seemd
+Terminal=false
+Categories=Office;TextEditor;Utility;Development;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;editor;text;notes;preview;writing;
+StartupNotify=true
+StartupWMClass=dev.seemd.Seemd

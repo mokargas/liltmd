@@ -1,0 +1,785 @@
+//! Open document state: the authoritative [`Document`], its cached parse,
+//! per-view state and background parsing for large files.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use eframe::egui;
+use seemd_core::files::{self, recovery_key, RecoverySnapshot, RecoveryStore};
+use seemd_core::markdown::{parse_markdown, ParsedDoc};
+use seemd_core::stats::doc_stats;
+use seemd_core::{DiskStamp, DocStats, Document};
+
+use crate::config::same_path;
+
+/// Documents up to this size are parsed synchronously on the UI thread so
+/// edits reach every view in the same frame. Larger documents are parsed on a
+/// background worker and views show the last parsed revision until it lands.
+pub const SYNC_PARSE_LIMIT: usize = 400_000;
+
+/// Background parse request.
+struct ParseRequest {
+    doc_id: u64,
+    revision: u64,
+    text: String,
+}
+
+/// Background parse result.
+pub struct ParseResult {
+    pub doc_id: u64,
+    pub revision: u64,
+    pub parsed: Arc<ParsedDoc>,
+    pub stats: DocStats,
+}
+
+/// Single background worker that parses large documents and drops stale work.
+pub struct ParseService {
+    tx: Sender<ParseRequest>,
+    rx: Receiver<ParseResult>,
+    latest: Arc<Mutex<HashMap<u64, u64>>>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ParseService {
+    pub fn start() -> Self {
+        let (tx, req_rx) = unbounded::<ParseRequest>();
+        let (res_tx, rx) = unbounded::<ParseResult>();
+        let latest: Arc<Mutex<HashMap<u64, u64>>> = Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let latest_worker = Arc::clone(&latest);
+        let shutdown_worker = Arc::clone(&shutdown);
+        let handle = std::thread::Builder::new()
+            .name("seemd-parse".into())
+            .spawn(move || {
+                while let Ok(mut req) = req_rx.recv() {
+                    if shutdown_worker.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    // Coalesce queued requests: only parse the newest text per doc.
+                    while let Ok(newer) = req_rx.try_recv() {
+                        if newer.doc_id == req.doc_id {
+                            req = newer;
+                        } else {
+                            if !Self::is_stale(&latest_worker, &req) {
+                                Self::parse_and_send(&req, &res_tx);
+                            }
+                            req = newer;
+                        }
+                    }
+                    if Self::is_stale(&latest_worker, &req) {
+                        continue;
+                    }
+                    Self::parse_and_send(&req, &res_tx);
+                }
+            })
+            .ok();
+        Self {
+            tx,
+            rx,
+            latest,
+            shutdown,
+            handle,
+        }
+    }
+
+    fn is_stale(latest: &Arc<Mutex<HashMap<u64, u64>>>, req: &ParseRequest) -> bool {
+        latest
+            .lock()
+            .map(|map| map.get(&req.doc_id).copied().unwrap_or(0) != req.revision)
+            .unwrap_or(false)
+    }
+
+    fn parse_and_send(req: &ParseRequest, tx: &Sender<ParseResult>) {
+        let parsed = Arc::new(parse_markdown(&req.text));
+        let stats = doc_stats(&req.text);
+        let _ = tx.send(ParseResult {
+            doc_id: req.doc_id,
+            revision: req.revision,
+            parsed,
+            stats,
+        });
+    }
+
+    pub fn request(&self, doc_id: u64, revision: u64, text: String) {
+        if let Ok(mut map) = self.latest.lock() {
+            map.insert(doc_id, revision);
+        }
+        let _ = self.tx.send(ParseRequest {
+            doc_id,
+            revision,
+            text,
+        });
+    }
+
+    pub fn try_recv(&self) -> Option<ParseResult> {
+        self.rx.try_recv().ok()
+    }
+
+    pub fn forget(&self, doc_id: u64) {
+        if let Ok(mut map) = self.latest.lock() {
+            map.remove(&doc_id);
+        }
+    }
+}
+
+impl Drop for ParseService {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        // Dropping the sender wakes the worker; the channel is owned here.
+        let (dummy_tx, _) = unbounded::<ParseRequest>();
+        let _ = std::mem::replace(&mut self.tx, dummy_tx);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Background writer for crash-recovery snapshots. `RecoveryStore::write_snapshot`
+/// serializes the whole document to JSON and writes it atomically; on large
+/// documents that is several milliseconds of disk I/O that must not happen on
+/// the UI thread. Requests are coalesced per document and a snapshot is
+/// skipped if it was superseded or cancelled while queued.
+struct SnapshotShared {
+    seq: u64,
+    latest: HashMap<String, u64>,
+}
+
+pub struct SnapshotService {
+    tx: Option<Sender<(u64, RecoverySnapshot)>>,
+    shared: Arc<Mutex<SnapshotShared>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SnapshotService {
+    pub fn start(store: RecoveryStore) -> Self {
+        let (tx, rx) = unbounded::<(u64, RecoverySnapshot)>();
+        let shared = Arc::new(Mutex::new(SnapshotShared {
+            seq: 0,
+            latest: HashMap::new(),
+        }));
+        let shared_worker = Arc::clone(&shared);
+        let handle = std::thread::Builder::new()
+            .name("seemd-snapshots".into())
+            .spawn(move || {
+                let write_if_current = |seq: u64, snap: RecoverySnapshot| {
+                    // Hold the lock while writing so a cancel/remove issued by
+                    // the UI thread is ordered strictly before or after the
+                    // file operation, never interleaved with it.
+                    let guard = match shared_worker.lock() {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                    if guard.latest.get(&snap.key).copied() != Some(seq) {
+                        return;
+                    }
+                    if let Err(err) = store.write_snapshot(&snap) {
+                        log::warn!("recovery snapshot failed: {err}");
+                    }
+                };
+                while let Ok((seq, mut snap)) = rx.recv() {
+                    // Coalesce whatever is already queued: for the same document
+                    // keep only the newest snapshot; for different documents
+                    // write each one (still checking it was not cancelled).
+                    let mut current_seq = seq;
+                    while let Ok((next_seq, next)) = rx.try_recv() {
+                        if next.key == snap.key {
+                            snap = next;
+                            current_seq = next_seq;
+                        } else {
+                            write_if_current(current_seq, snap);
+                            snap = next;
+                            current_seq = next_seq;
+                        }
+                    }
+                    write_if_current(current_seq, snap);
+                }
+            })
+            .ok();
+        Self {
+            tx: Some(tx),
+            shared,
+            handle,
+        }
+    }
+
+    /// Queue a snapshot for background writing. Cheap: moves the snapshot over
+    /// a channel; no file I/O or JSON serialization happens on the caller.
+    pub fn request(&self, snap: RecoverySnapshot) {
+        let seq = match self.shared.lock() {
+            Ok(mut g) => {
+                g.seq += 1;
+                let seq = g.seq;
+                g.latest.insert(snap.key.clone(), seq);
+                seq
+            }
+            Err(_) => return,
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send((seq, snap));
+        }
+    }
+
+    /// Forget any queued snapshot for `key` so it is not (re)written after the
+    /// caller removes the snapshot file (clean save, tab close, discard).
+    pub fn cancel(&self, key: &str) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.latest.remove(key);
+        }
+    }
+}
+
+impl Drop for SnapshotService {
+    fn drop(&mut self) {
+        // Close the channel so the worker drains its queue and exits, then wait
+        // for it so the latest snapshot is on disk before the process ends.
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// External-change banner state for a document.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExternalState {
+    Synced,
+    /// The file changed on disk while the document is clean; offers reload.
+    ChangedOnDisk {
+        stamp: DiskStamp,
+    },
+    /// The file changed on disk while there are unsaved edits (conflict).
+    Conflict {
+        stamp: DiskStamp,
+    },
+    /// The file was deleted or moved on disk.
+    MissingOnDisk,
+    /// The document was saved and is clean, but disk differs from memory
+    /// (e.g. reload requested).
+    Notify(String),
+}
+
+/// Cached laid-out galley for the source editor. Reused across frames when
+/// the text, wrap width, font size, parse and theme are unchanged, so idle
+/// and scrolling frames skip Markdown styling, inline parsing and text layout.
+#[derive(Clone)]
+pub struct SourceGalleyCache {
+    pub text_hash: u64,
+    pub wrap_bits: u32,
+    pub size_bits: u32,
+    pub parsed_rev: u64,
+    pub dark: bool,
+    pub galley: Arc<egui::Galley>,
+}
+
+/// Source editor per-document state.
+pub struct SourceState {
+    /// Laid-out galley cache (see [`SourceGalleyCache`]).
+    pub galley_cache: Option<SourceGalleyCache>,
+    /// Selected byte range in the source editor (start, end).
+    pub selection: Option<(usize, usize)>,
+    /// Text mirror bound to egui's `TextEdit`. Kept in sync with the document
+    /// through the revision log.
+    pub mirror: String,
+    pub mirror_rev: u64,
+    /// Cursor byte offset, updated from the editor each frame.
+    pub cursor: usize,
+    /// Byte offset of the first visible line, for scroll sync.
+    pub top_byte: usize,
+    /// Fractional scroll offset within the top line (0..1).
+    pub top_fraction: f32,
+    /// Pending programmatic scroll target (byte offset) requested by sync.
+    pub scroll_to_byte: Option<usize>,
+    /// Scroll target expressed in line numbers (for outline navigation).
+    pub scroll_to_line: Option<usize>,
+    /// Cached line highlights for the visible range.
+    pub highlight_rev: u64,
+    pub highlight_width: f32,
+    pub visible_lines: std::ops::Range<usize>,
+    pub line_count: usize,
+    /// Request keyboard focus on the editor on the next frame (new documents).
+    pub focus_requested: bool,
+    /// Last viewport rect of the scroll area (for mapping scroll offsets).
+    pub viewport: Option<egui::Rect>,
+    pub last_scroll_offset: f32,
+    pub scroll_anchor_line: usize,
+    /// Byte offset of every line start in `mirror` (cached per revision).
+    pub line_starts: Vec<usize>,
+    /// Syntax-highlight cache for fenced code blocks (see `rich::CodeCache`).
+    pub code_cache: crate::rich::CodeCache,
+    /// Per-block source styling cache (text hash keyed; see `views::source`).
+    pub style_cache: crate::views::source::StyleCache,
+    /// Galley from the last rendered frame, used to map byte offsets ↔ pixels
+    /// for synchronized scrolling.
+    pub last_galley: Option<Arc<egui::Galley>>,
+    pub galley_pos: egui::Pos2,
+    pub galley_rev: u64,
+}
+
+impl SourceState {
+    fn new(text: &str, revision: u64) -> Self {
+        Self {
+            galley_cache: None,
+            selection: None,
+            mirror: text.to_string(),
+            mirror_rev: revision,
+            cursor: 0,
+            top_byte: 0,
+            top_fraction: 0.0,
+            scroll_to_byte: None,
+            scroll_to_line: None,
+            highlight_rev: u64::MAX,
+            highlight_width: 0.0,
+            visible_lines: 0..0,
+            line_count: text.lines().count().max(1),
+            focus_requested: false,
+            viewport: None,
+            last_scroll_offset: 0.0,
+            scroll_anchor_line: 0,
+            line_starts: seemd_core::text::line_starts(text),
+            code_cache: HashMap::new(),
+            style_cache: crate::views::source::StyleCache::new(),
+            last_galley: None,
+            galley_pos: egui::Pos2::ZERO,
+            galley_rev: u64::MAX,
+        }
+    }
+}
+
+/// Preview pane state.
+pub struct PreviewState {
+    /// Block rectangles in scroll-content coordinates: (source start byte, rect).
+    pub block_rects: Vec<(usize, egui::Rect)>,
+    pub content_height: f32,
+    pub scroll_to_byte: Option<usize>,
+    pub viewport: Option<egui::Rect>,
+    pub top_byte: usize,
+    pub last_offset: egui::Vec2,
+    /// Height cache for virtualized rendering: source start byte → height.
+    pub height_cache: HashMap<usize, f32>,
+    pub last_layout_width: f32,
+    pub last_rev: u64,
+    /// Text mirror of the document for the preview (kept in sync by revision).
+    pub text: std::sync::Arc<String>,
+    pub text_rev: u64,
+    /// Layout positions of top-level blocks from the last frame:
+    /// (start byte, top in content coords, height).
+    pub positions: Vec<(usize, f32, f32)>,
+    pub measured_rev: u64,
+    /// Layout fingerprint of `height_cache` (see `rich::layout_key`).
+    pub measured_key: u64,
+}
+
+impl Default for PreviewState {
+    fn default() -> Self {
+        Self {
+            block_rects: Vec::new(),
+            content_height: 0.0,
+            scroll_to_byte: None,
+            viewport: None,
+            top_byte: 0,
+            last_offset: egui::Vec2::ZERO,
+            height_cache: HashMap::new(),
+            last_layout_width: 0.0,
+            last_rev: u64::MAX,
+            text: std::sync::Arc::new(String::new()),
+            text_rev: u64::MAX,
+            positions: Vec::new(),
+            measured_rev: u64::MAX,
+            measured_key: u64::MAX,
+        }
+    }
+}
+
+/// Visual (WYSIWYG) pane state. Detailed editor types live in `views::visual`.
+#[derive(Default)]
+pub struct VisualState {
+    pub view: crate::views::visual::VisualViewState,
+}
+
+/// An open document together with its views.
+pub struct OpenDoc {
+    pub doc: Document,
+    pub title: String,
+    pub parsed: Arc<ParsedDoc>,
+    pub parsed_rev: u64,
+    pub parse_pending: bool,
+    pub stats: DocStats,
+    pub source: SourceState,
+    pub visual: VisualState,
+    pub preview: PreviewState,
+    pub recovery_key: String,
+    pub last_snapshot_ms: u64,
+    pub last_snapshot_rev: u64,
+    pub external: ExternalState,
+    pub last_external_check_ms: u64,
+    /// Set when the doc was opened from a recovery snapshot.
+    pub recovered: bool,
+    /// Transient load error shown in the tab/banner.
+    pub error: Option<String>,
+}
+
+impl OpenDoc {
+    pub fn new_untitled(text: &str) -> Self {
+        let doc = if text.is_empty() {
+            Document::new("")
+        } else {
+            Document::new_dirty(text)
+        };
+        Self::from_document(doc, "Untitled".to_string(), text)
+    }
+
+    pub fn from_loaded(path: &Path, loaded: files::LoadedFile) -> Self {
+        let title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".to_string());
+        let doc = Document::from_file(
+            loaded.text.as_str(),
+            path.to_path_buf(),
+            loaded.bom,
+            loaded.stamp,
+        );
+        Self::from_document(doc, title, &loaded.text)
+    }
+
+    /// Create a document from a recovery snapshot.
+    pub fn from_recovery(snap: &RecoverySnapshot) -> Self {
+        let mut doc = match &snap.path {
+            Some(path) => Document::from_file(
+                &snap.text,
+                path.clone(),
+                false,
+                DiskStamp {
+                    len: snap.disk_len.unwrap_or(0),
+                    mtime_ms: snap.disk_mtime_ms.unwrap_or(0),
+                    hash: snap.disk_hash.unwrap_or(0),
+                },
+            ),
+            None => Document::new_dirty(&snap.text),
+        };
+        if snap.path.is_some() {
+            // Recovered content is unsaved relative to the disk baseline.
+            doc.reload_text(&snap.text, false);
+            doc.mark_dirty();
+        }
+        let mut open = Self::from_document(doc, snap.title.clone(), &snap.text);
+        open.recovered = true;
+        open.external = ExternalState::Notify("Recovered unsaved changes".into());
+        open
+    }
+
+    fn from_document(doc: Document, title: String, text: &str) -> Self {
+        let revision = doc.revision();
+        let parsed = Arc::new(parse_markdown(text));
+        let stats = doc_stats(text);
+        let recovery_key = recovery_key(doc.path.as_deref(), doc.id);
+        Self {
+            doc,
+            title,
+            parsed,
+            parsed_rev: revision,
+            parse_pending: false,
+            stats,
+            source: SourceState::new(text, revision),
+            visual: VisualState::default(),
+            preview: PreviewState::default(),
+            recovery_key,
+            last_snapshot_ms: 0,
+            last_snapshot_rev: u64::MAX,
+            external: ExternalState::Synced,
+            last_external_check_ms: 0,
+            recovered: false,
+            error: None,
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.doc.is_dirty()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.doc.revision()
+    }
+
+    pub fn parsed_is_current(&self) -> bool {
+        self.parsed_rev == self.doc.revision()
+    }
+
+    /// Display title for tabs: file name, with a marker for unsaved state.
+    pub fn tab_title(&self) -> String {
+        if self.is_dirty() {
+            format!("{} •", self.title)
+        } else {
+            self.title.clone()
+        }
+    }
+
+    pub fn full_path(&self) -> Option<PathBuf> {
+        self.doc.path.clone()
+    }
+
+    /// Ensure `parsed`/`stats` reflect the current revision. Small documents
+    /// parse synchronously; large ones are scheduled on the background worker.
+    pub fn refresh_parse(&mut self, service: &ParseService) {
+        let rev = self.doc.revision();
+        if self.parsed_rev == rev {
+            self.parse_pending = false;
+            return;
+        }
+        let len = self.doc.len_bytes();
+        if len <= SYNC_PARSE_LIMIT {
+            let mut text = String::new();
+            self.doc.write_to(&mut text);
+            self.parsed = Arc::new(parse_markdown(&text));
+            self.parsed_rev = rev;
+            self.stats = doc_stats(&text);
+            self.parse_pending = false;
+        } else {
+            let mut text = String::new();
+            self.doc.write_to(&mut text);
+            service.request(self.doc.id, rev, text);
+            self.parse_pending = true;
+        }
+    }
+
+    /// Apply a finished background parse result if it belongs to this doc.
+    pub fn accept_parse(&mut self, result: ParseResult) -> bool {
+        if result.doc_id != self.doc.id {
+            return false;
+        }
+        if result.revision <= self.parsed_rev || result.revision > self.doc.revision() {
+            return false;
+        }
+        self.parsed = result.parsed;
+        self.parsed_rev = result.revision;
+        self.stats = result.stats;
+        self.parse_pending = result.revision != self.doc.revision();
+        if self.parse_pending {
+            // A newer revision arrived while parsing; the app will request it.
+        }
+        true
+    }
+
+    /// Apply incremental document changes to the source mirror.
+    pub fn sync_source_mirror(&mut self) {
+        let rev = self.doc.revision();
+        if self.source.mirror_rev == rev {
+            return;
+        }
+        match self.doc.changes_since(self.source.mirror_rev) {
+            Some(edits) => {
+                for edit in edits {
+                    let start = edit.start.min(self.source.mirror.len());
+                    let end = edit.end.min(self.source.mirror.len());
+                    if start <= end
+                        && self.source.mirror.is_char_boundary(start)
+                        && self.source.mirror.is_char_boundary(end)
+                    {
+                        self.source.mirror.replace_range(start..end, &edit.text);
+                    } else {
+                        let mut text = String::new();
+                        self.doc.write_to(&mut text);
+                        self.source.mirror = text;
+                        break;
+                    }
+                }
+                self.source.mirror_rev = rev;
+            }
+            None => {
+                let mut text = String::new();
+                self.doc.write_to(&mut text);
+                self.source.mirror = text;
+                self.source.mirror_rev = rev;
+            }
+        }
+        self.source.line_count = self.source.mirror.split('\n').count().max(1);
+        self.source.line_starts = seemd_core::text::line_starts(&self.source.mirror);
+        crate::rich::trim_code_cache(&mut self.source.code_cache, self.parsed.blocks.len());
+        let len = self.source.mirror.len();
+        self.source.cursor =
+            seemd_core::text::floor_char_boundary(&self.source.mirror, self.source.cursor.min(len));
+    }
+
+    /// Build a recovery snapshot for this document.
+    pub fn make_snapshot(&self) -> RecoverySnapshot {
+        let mut text = String::new();
+        self.doc.write_to(&mut text);
+        files::make_snapshot(
+            self.recovery_key.clone(),
+            self.doc.path.clone(),
+            self.title.clone(),
+            text,
+            self.doc.disk.as_ref(),
+            self.is_dirty(),
+        )
+    }
+
+    /// Save the document to its path (or `path` when provided) atomically.
+    pub fn save_to(
+        &mut self,
+        path: &Path,
+        recovery: &files::RecoveryStore,
+    ) -> Result<(), seemd_core::CoreError> {
+        let mut text = String::new();
+        self.doc.write_to(&mut text);
+        let stamp = files::atomic_save(path, &text, self.doc.bom)?;
+        self.doc.mark_saved(stamp, path.to_path_buf());
+        self.title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".to_string());
+        self.external = ExternalState::Synced;
+        let _ = recovery.remove_snapshot(&self.recovery_key);
+        self.last_snapshot_rev = self.doc.revision();
+        Ok(())
+    }
+
+    /// Reload the document text from disk, resetting undo history.
+    pub fn reload_from_disk(
+        &mut self,
+        service: &ParseService,
+    ) -> Result<(), seemd_core::CoreError> {
+        let Some(path) = self.doc.path.clone() else {
+            return Ok(());
+        };
+        let loaded = files::load_file(&path)?;
+        self.doc.reload_text(&loaded.text, loaded.bom);
+        self.doc.disk = Some(loaded.stamp);
+        // Reset view mirrors so every pane rebuilds from the new content.
+        self.source = SourceState::new(&loaded.text, self.doc.revision());
+        self.visual.view = Default::default();
+        self.preview.block_rects.clear();
+        self.preview.height_cache.clear();
+        self.preview.last_rev = u64::MAX;
+        self.external = ExternalState::Synced;
+        self.refresh_parse(service);
+        Ok(())
+    }
+
+    /// Handle an external change discovered by polling.
+    pub fn note_external_change(&mut self, status: files::ExternalStatus) {
+        match status {
+            files::ExternalStatus::Unchanged => {
+                if matches!(
+                    self.external,
+                    ExternalState::ChangedOnDisk { .. } | ExternalState::MissingOnDisk
+                ) {
+                    self.external = ExternalState::Synced;
+                }
+            }
+            files::ExternalStatus::Changed(stamp) => {
+                let same_as_memory = {
+                    let mut text = String::new();
+                    self.doc.write_to(&mut text);
+                    let hash = seemd_core::text::fnv1a64(text.as_bytes());
+                    stamp.hash == hash
+                };
+                if same_as_memory {
+                    self.doc.disk = Some(stamp);
+                    self.external = ExternalState::Synced;
+                } else if self.is_dirty() {
+                    self.external = ExternalState::Conflict { stamp };
+                } else {
+                    self.external = ExternalState::ChangedOnDisk { stamp };
+                }
+            }
+            files::ExternalStatus::Missing => {
+                if self.doc.path.is_some() {
+                    self.external = ExternalState::MissingOnDisk;
+                }
+            }
+            files::ExternalStatus::Unreadable(_) => {}
+        }
+    }
+}
+
+/// Human-friendly relative time for "saved just now" style hints.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Returns true when two paths point at the same file.
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
+    same_path(a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn snapshot(key: &str, text: &str) -> RecoverySnapshot {
+        files::make_snapshot(key.into(), None, "Doc".into(), text.into(), None, true)
+    }
+
+    fn wait_for(store: &RecoveryStore, key: &str, expect: &str) -> bool {
+        for _ in 0..300 {
+            if let Some(s) = store.list_snapshots().into_iter().find(|s| s.key == key) {
+                if s.text == expect {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn snapshot_service_coalesces_to_the_newest_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().to_path_buf());
+        let svc = SnapshotService::start(store.clone());
+        for i in 1..=10 {
+            svc.request(snapshot("doc", &format!("version {i}")));
+        }
+        assert!(wait_for(&store, "doc", "version 10"));
+    }
+
+    #[test]
+    fn snapshot_service_drop_flushes_pending_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().to_path_buf());
+        let svc = SnapshotService::start(store.clone());
+        svc.request(snapshot("flush", "final text"));
+        drop(svc);
+        let loaded = store.list_snapshots();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text, "final text");
+    }
+
+    #[test]
+    fn cancelled_snapshot_is_not_rewritten_after_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().to_path_buf());
+        let svc = SnapshotService::start(store.clone());
+        svc.request(snapshot("gone", "first"));
+        assert!(wait_for(&store, "gone", "first"));
+        // Queue a newer snapshot, cancel it, then remove the file (what a clean
+        // save does). The worker must not recreate it afterwards.
+        svc.request(snapshot("gone", "second"));
+        svc.cancel("gone");
+        store.remove_snapshot("gone").unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(store.list_snapshots().is_empty());
+    }
+
+    #[test]
+    fn snapshot_service_handles_multiple_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().to_path_buf());
+        let svc = SnapshotService::start(store.clone());
+        svc.request(snapshot("a", "alpha"));
+        svc.request(snapshot("b", "beta"));
+        svc.request(snapshot("a", "alpha 2"));
+        assert!(wait_for(&store, "a", "alpha 2"));
+        assert!(wait_for(&store, "b", "beta"));
+    }
+}

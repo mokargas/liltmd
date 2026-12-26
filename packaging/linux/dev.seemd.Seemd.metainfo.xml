@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.seemd.Seemd</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Seemd</name>
+  <summary>Native, GPU-accelerated Markdown editor and viewer</summary>
+  <description>
+    <p>
+      Seemd is a native Markdown editor and viewer written in Rust with egui, eframe and wgpu.
+      It combines a syntax-highlighted source editor, an inline WYSIWYG editor and a fully
+      rendered preview in one dockable workspace, all sharing a single source-preserving document.
+    </p>
+    <ul>
+      <li>Synchronized Source, Visual and Preview views with shared undo and redo</li>
+      <li>CommonMark and GitHub Flavored Markdown, footnotes, YAML front matter, math and Mermaid diagrams</li>
+      <li>Dockable panes, workspace presets and distraction-free reading</li>
+      <li>Built-in and custom themes with configurable typography</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">seemd.desktop</launchable>
+  <provides>
+    <id>seemd.desktop</id>
+    <binary>seemd</binary>
+  </provides>
+  <url type="homepage">https://github.com/seemd-editor/seemd</url>
+  <url type="bugtracker">https://github.com/seemd-editor/seemd/issues</url>
+  <categories>
+    <category>Office</category>
+    <category>TextEditor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-25">
+      <description>
+        <p>First release: source, visual and preview editing, themes, dockable workspace and native packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

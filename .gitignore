@@ -1,0 +1,15 @@
+﻿/target/
+/dist/
+/scripts/*.png
+/scripts/*.out
+/scripts/*.err
+/scripts/bench-data/
+/scripts/bench-results/*
+!/scripts/bench-results/*.json
+/scripts/bench.out
+/scripts/bench.err
+/scripts/bench-debug.json
+/scripts/run.out
+/scripts/run.err
+*.tmp
+.DS_Store

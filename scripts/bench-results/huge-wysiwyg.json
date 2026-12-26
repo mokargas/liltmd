@@ -1,0 +1,16 @@
+{
+  "startup_ms": 750.05,
+  "document_bytes": 1603420,
+  "document_lines": 43041,
+  "document_blocks": 14650,
+  "frames": 187,
+  "frame_ms_p50": 8.27,
+  "frame_ms_p90": 12.32,
+  "frame_ms_p99": 17.33,
+  "frame_ms_max": 39.69,
+  "frame_max_index": 0,
+  "edit_to_parse_ms_p50": 72.95,
+  "edit_to_parse_ms_p95": 74.93,
+  "edit_samples": 39,
+  "memory_mb": 311.0
+}
