@@ -255,9 +255,27 @@ Source used the height of a logical line for the caret highlight. On a long wrap
 
 egui uses `selection.stroke` to colour selected letters. Using the caret colour gave only 3.66:1 contrast in LiltMD Light. Tests now check both the letters against the selection and the selection against the editor background in every built-in theme.
 
+## Large document rendering
+
+The outline submitted all 502 labels in a 260-point test panel. It now caches wrapped row heights and draws the visible rows plus a small margin. The regression test checks the paint count, clicks a heading below wrapped text and scrolls to the final heading.
+
+Source measured the entire document before displaying a small window. It now estimates offscreen line heights using glyph widths for tabs and non-ASCII text. The 10-point jump margin exposed an extra line above the measured range, so a heavily wrapped line could push the destination down. The regression test checks the destination's screen position on both the jump frame and the next frame. Scrollbar proportions can still change as estimates become exact.
+
+Visual and Preview repeatedly laid out every cell of an unchanged table. They now retain up to 16 sets of numeric measurements and draw visible rows. Visual keeps the active editor alive even when its row scrolls out of view. A cache keyed by byte offset evicted a different tab's table at the same position. Keying by content and layout settings instead reduced the switch-back test from 24 cell measurements to zero. See [the release comparison](PERFORMANCE.md#32-large-document-viewport-comparison) for timings and limits.
+
+Renaming `fn old()` to `fn new()` left Preview showing `fn old()` because the highlight cache checked only the byte range and language. Source, Visual and Preview now check the exact code and language. The regression test inspects painted text after the edit, verifies that the next frame builds no code job, and checks theme, wrapping and search changes. See [the code layout comparison](PERFORMANCE.md#33-reusing-code-layouts).
+
+Reusing a code layout helped later frames but left the [first frame](PERFORMANCE.md#34-first-frame-of-a-large-code-block) above 300 ms on a large Rust block. Code cards now defer offscreen colors while retaining the full text. The highlighter keeps one checkpoint for edits near the last batch. It reuses the checkpoint only if the language and all preceding bytes match. A regression test changes `/*` to `//` and checks the color 150 lines later, including Unicode, CRLF and blank lines.
+
+Opening screenshots missed a caret bug. Clicking near the top of the 2,000-line block and typing appended text at the end because the Visual editor discarded the click position. It now maps the rendered character back to the buffer before focusing the editor. The click-and-type test checks insertion after a blank line and Unicode text, preserving every CRLF.
+
+While a background parse was pending, Visual and Preview used the same byte offset to cache two versions of a code block. Each pane replaced the other's highlighting every frame. Preview now uses a separate cache for the older version of the active block. The panes share the cache again when their revisions match. The split-view test checks both rendered versions and types again after Preview catches up.
+
+The benchmark runner could print a previous report when a run exited without writing a new one. It now requests a unique file for each run and checks the work counts before publishing the report.
+
 ## Remaining rough edges / follow-ups
 
-- Edits across blocks or line breaks still require a full parse. On large files, Preview and Visual can lag until the worker catches up.
+- Edits across blocks or changes to fence structure can still require a full parse. On large files, Preview and Visual can lag until the worker catches up.
 - Windowed Source handles committed IME text but does not display in-progress composition or support triple-click line selection.
 - Scroll anchors now track positions inside tall blocks. Different wrapping and block heights can still cause drift between panes.
 - Mermaid layout remains approximate. Unsupported diagram types show a raw-source card. The math renderer supports a subset of LaTeX, not arbitrary macros or font families.

@@ -6,9 +6,13 @@
 
 - Seemd is now LiltMD. Look for the folded paper L and use `liltmd` on the command line. Existing profiles keep their settings, themes and recovery files.
 - The default light and dark themes now use soft sage green instead of orange. The app icon matches.
+- Large code blocks open faster because LiltMD highlights the visible lines first. Source, tables and the outline skip more work outside the viewport.
+- LiltMD reuses layout measurements for unchanged equations and Mermaid diagrams.
 
 ### Fixed
 
+- Clicking a code block in Visual places the caret where you clicked instead of at the end, including after blank lines and Windows line endings.
+- With Visual and Preview side by side, Preview no longer rebuilds an unchanged code card on every frame while it waits for the latest edit.
 - In Visual, dropping a block moves it to the marked gap, even after scrolling. Press Esc to cancel, or focus the handle and use Alt+Up or Alt+Down to move the block.
 - Source highlights only the wrapped row that contains the caret. Selecting text hides the row highlight. In large files, a drag now selects from where you pressed the mouse button.
 - Selected text and its background have stronger contrast in every built-in theme.

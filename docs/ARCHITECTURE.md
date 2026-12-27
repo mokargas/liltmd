@@ -48,7 +48,7 @@ Every applied transaction (and undo/redo replay) appends `(revision, edits)` to 
 - `Some(edits)`: replay each edit in order onto the mirror (cheap, local);
 - `None`: the view is too far behind (> 512 revisions) and rebuilds from the rope via `doc.write_to(&mut String)`.
 
-This is how the Source mirror, Preview text cache and Visual text cache stay exact without copying the whole document on every keystroke.
+Source replays edits to keep its mirror current. Preview and Visual read parsed blocks from the matching `OpenDoc::parsed_text` snapshot. An active Visual editor keeps a separate buffer for the content being edited.
 
 `Transaction::minimal_diff(old, new)` computes the smallest single splice turning one string into another (used by text editors that hand back a replaced buffer). It trims common prefix/suffix on byte boundaries and never splits a UTF-8 sequence. `Transaction::apply_to_string` / `apply_edits_to_string` are the string equivalents used by tests and pure edit functions.
 
@@ -113,7 +113,9 @@ All functions are pure (`(text, parsed) -> Option<Transaction>`) and preserve un
 
 `OpenDoc` (`doc.rs`) groups the `Document` with its cached `Arc<ParsedDoc>` + revision, `DocStats`, per-view state (`SourceState`, `VisualState`, `PreviewState`), recovery key, external-change state and snapshot timestamps. When a document is switched or a preset changes, `sync.reset(...)` resets scroll synchronization.
 
-A `ParseService` worker thread receives `(doc_id, revision, text)` requests on a channel. It coalesces queued requests per document, drops requests superseded by a newer revision (`latest` map), parses with `parse_markdown` + `doc_stats`, and returns results; `poll_background` accepts a result only if its revision is newer than the cached parse and not newer than the document. Documents up to `SYNC_PARSE_LIMIT` (400 KB) are still parsed synchronously inside `OpenDoc::refresh_parse` so edits reach views in the same frame; larger ones go to the worker and views display the last parsed revision until the result arrives (rendering with the previous parse while the mirror text is already updated is safe because block ranges are clamped).
+`OpenDoc::refresh_parse` parses documents up to `SYNC_PARSE_LIMIT` (400,000 bytes) synchronously. For larger documents it sends a copy-on-write `TextSnapshot` to `ParseService`. The worker coalesces requests per document and converts the snapshot to a string off the UI thread. It keeps the previous parse and text for `parse_markdown_incremental`, which falls back to a full parse when it cannot safely reuse blocks.
+
+`OpenDoc::accept_parse` accepts a result only if the document ID matches and the revision is both current and newer than the cached parse. Search uses the current document text even when the parse lags behind.
 
 ### 3.2 Frame composition (`app_ui.rs`)
 
@@ -152,21 +154,21 @@ Custom presets store serialized `DockState` values in `Config::custom_presets`. 
 
 #### Source (`views/source.rs`)
 
-`show` syncs the mirror from the document, renders `egui::TextEdit::multiline` bound to `SourceState::mirror` with a custom layouter that builds a `LayoutJob` from `build_markdown_job`. That function styles Markdown *inside* monospace text:
+`show` syncs `SourceState::mirror` from the document. Small documents use a single `egui::TextEdit::multiline`. For large documents, Source lays out a window of lines around the viewport. `build_markdown_job_range` styles Markdown inside monospace text:
 
-- fenced code blocks are highlighted by `highlight_code` (cached per content range in `SourceState::code_cache` and cleared when the mirror revision changes);
+- `CodeHighlighter` carries multiline syntax state through consecutive lines. `SourceState::code_cache` indexes blocks by content start byte and checks the source and language before reuse;
 - headings, list markers, task markers, blockquote prefixes, table pipes, frontmatter keys/values, horizontal rules, HTML and math use distinct token colours;
 - inline spans get bold/italic monospace faces, dimmed markers, string-coloured inline code with a subtle background, underlined accent links and coloured math.
 
-Styling is computed per top-level block into local run lists and appended in block order, which keeps job construction linear in document size. The `TextEdit` returns the new buffer; the view computes `Transaction::minimal_diff(old_document, new_mirror)` and applies it as a single transaction (`"typing"` / `"backspace"` merge keys for single-character inserts/deletes), then refreshes the parse, clears caches and updates line starts.
+Source builds style runs per top-level block and appends them in document order. Edits become document transactions, with merge keys for consecutive typing or backspaces.
 
 Line numbers are painted in a fixed gutter left of the text (digits derived from line count), coloured accent for the cursor line, which also gets a faint row tint. Wrap and line numbers are configurable (`TypographySettings`). The cursor and selection are converted from egui character indices to byte offsets; `SourceState::cursor` and `SourceState::selection` are used by commands.
 
 For synchronized scrolling, the view keeps the last galley and its screen position, converts visible top/bottom pixel positions into character indices (`Galley::cursor_from_pos`), and reports the top byte to `SyncState` when the scroll offset changed by more than 0.75 px and the change was not programmatic or caused by an edit. A pending sync target is converted into a vertical scroll offset via `Galley::pos_from_cursor` using the previous frame's galley, with the content-to-screen relationship reconstructed from the last scroll offset and viewport.
 
-#### Visual (`views/visual.rs`, `views/table_ui.rs`)
+#### Visual (`views/visual/`, `views/table_ui.rs`)
 
-`VisualViewState` holds: `active_edit: Option<InlineEdit>`, `code_edit: Option<CodeEdit>`, `table: TableUiState`, `slash: Option<SlashState>`, `drag: Option<DragState>`, `block_menu: Option<BlockMenuState>`, hover/handle state, a text mirror (`text`, `text_rev`), measured `positions`, `height_cache`, `last_offset` and viewport.
+`VisualViewState` holds the active inline, code or table editor, menu and drag state, measured block positions, height and syntax caches, scroll offset and viewport.
 
 Blocks render through the shared rich renderer (`rich.rs`) in `RenderMode::Visual`, virtualized by a top/bottom overscan of 900 px around the viewport, with heights cached per block start byte. Rendering each block records a `LeafHit { block, rect, galley }`; clicking a leaf finds its top-level block via `find_leaf`, maps the click position to a character index with `Galley::cursor_from_pos` (when markers are visible) and opens an `InlineEdit` on that block's content range.
 
@@ -181,7 +183,9 @@ After the frame, changes in the buffer are committed with `tx_for_buffer_diff` (
 
 A floating toolbar appears above the selection (flipping below when near the top edge): Bold, Italic, Strikethrough, Inline code and Link. It calls the same marker toggling as the keyboard shortcuts, and the pending selection is restored once the editor is focused.
 
-Code blocks (non-Mermaid) and math blocks open a `CodeEdit` card: a bordered editor with a header showing the language (“RUST”, “MATH · LaTeX”, “TEXT”) and “Esc to finish”, syntax-highlighted through the same highlighter, committing content changes via `Transaction::minimal_diff` offset to the content range. Plain click on a code card in read mode opens it; mermaid blocks render their diagram.
+Clicking a code card opens `CodeEdit`. The editor maps the click back to a character in the original buffer, accounting for blank lines and CRLF. `commit_code_edit` applies the buffer diff relative to the block's content start. Math uses the same editor without syntax highlighting. Mermaid blocks render as diagrams.
+
+Visual and Preview share highlighting for the same code revision. When Preview still shows the previous parse, it uses `CodeEdit::pending_preview` for that block. Otherwise the old and new text would replace each other at the same cache key. Code cards highlight through the visible rows in batches of 64 lines. A checkpoint is valid only if the language and all preceding bytes match.
 
 **Tables** (`table_ui.rs`) are rendered with a measured grid: column widths come from cell content (with a minimum for editing) and are distributed to fill the column width. Clicking a cell sets `TableUiState::active_cell`, loads its raw text into a buffer and focuses an in-cell `TextEdit`; Tab/Enter moves to the next cell, Escape or clicking outside closes. Buffer edits commit as `table_set_cell`. While a cell is active, a contextual toolbar above the table offers insert row above/below, delete row, insert column left/right, delete column and left/center/right alignment, each producing the corresponding `liltmd_core::edit` transaction. Only one table is “live” at a time; other tables use scratch state so a click can activate them. Task checkboxes in read mode toggle via `set_task_state`; clicking a task checkbox does not open the inline editor.
 
@@ -224,7 +228,7 @@ Menu/toolbar/shortcut commands resolve the active block (visual editor block if 
 - **Saving:** `files::atomic_save` writes `bom? + text` to a temp file in the destination directory (`.<name>.liltmd-<pid>-<n>.tmp`), calls `sync_all`, preserves Unix permissions, renames over the destination, best-effort fsyncs the directory on Unix and returns the new stamp. A failed write removes the temp file. On success the document is marked clean at its current revision, the title/path/recent list are updated and the recovery snapshot is removed.
 - **External changes:** every ~900 ms, for documents with a path, `check_external` compares metadata (len + mtime) and, if different, hashes the file. `OpenDoc::note_external_change` compares the hash to the in-memory text: identical → adopt stamp; otherwise clean documents get `ChangedOnDisk` (banner offering Reload/Dismiss), dirty documents get `Conflict` (Reload, discard mine / Save a copy… / Keep mine), missing files get `MissingOnDisk` (Save as… / Keep editing). Banners are rendered above the dock area.
 - **Save failures:** `save_document` cancels queued writes for the current snapshot key. On success, `OpenDoc::save_to` removes that snapshot before the app assigns the destination key. On failure the tab stays dirty, its existing backup remains, and the next snapshot poll can queue another write. `Modal::SaveFailed` retains the document ID, path, error and `AfterSave` action. A successful retry or **Save as…** keeps the document open, closes the requested tab or resumes **Save all**. **Cancel** abandons the pending action.
-- **Crash recovery:** `SnapshotService` writes `<data>/recovery/<key>.json` atomically. Normal startup prunes snapshots older than 14 days and offers drafts that still need recovery. **Restore** opens a dirty tab with its original backup. **Decide later** dismisses the list without deleting files. Discarding one or all drafts requires confirmation. If deletion fails, the draft stays in the list.
+- **Crash recovery:** The UI queues metadata and a `TextSnapshot`. The `SnapshotService` worker converts the snapshot to text, serializes it and writes `<data>/recovery/<key>.json` atomically. Normal startup prunes snapshots older than 14 days and offers drafts that still need recovery. **Restore** opens a dirty tab with its original backup. **Decide later** dismisses the list without deleting files. Discarding one or all drafts requires confirmation. If deletion fails, the draft stays in the list.
 - **Snapshot ownership:** the default key identifies a normalized path or an untitled document ID. When that key already has a backup, `protect_existing_draft` assigns a separate key on new, open or save. This prevents a clean tab from deleting a deferred draft when it closes.
 - **Unsaved-change protection:** closing a dirty tab shows Save / Discard / Cancel (untitled documents prompt for a path); quitting with dirty documents shows Save all / Discard & quit / Cancel; the window close request is cancelled until resolved.
 
