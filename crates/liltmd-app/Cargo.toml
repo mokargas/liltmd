@@ -1,0 +1,32 @@
+[package]
+name = "liltmd-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "LiltMD: a native, GPU-accelerated Markdown editor and viewer"
+
+[[bin]]
+name = "liltmd"
+path = "src/main.rs"
+
+[dependencies]
+liltmd-core = { path = "../liltmd-core" }
+liltmd-render = { path = "../liltmd-render" }
+eframe.workspace = true
+egui_dock.workspace = true
+egui_extras = { version = "0.38", features = ["image"] }
+egui-phosphor.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+pulldown-cmark.workspace = true
+syntect.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

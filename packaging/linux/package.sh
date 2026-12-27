@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package Seemd for Linux: a relocatable tarball, a Debian package (.deb when
+# Package LiltMD for Linux: a relocatable tarball, a Debian package (.deb when
 # dpkg-deb is available) and an optional AppImage (when appimagetool is on PATH).
 #
 # Usage (from the repository root):
@@ -7,20 +7,20 @@
 #   bash packaging/linux/package.sh --no-deb        # skip the .deb
 #   bash packaging/linux/package.sh --no-appimage   # skip the AppImage
 #
-# Requires a release binary at target/release/seemd:
-#   cargo build --release -p seemd-app
+# Requires a release binary at target/release/liltmd:
+#   cargo build --release -p liltmd-app
 #
 # Outputs:
-#   dist/linux/seemd-0.1.0-linux-x64/            staged tree
-#   dist/seemd-0.1.0-linux-x64.tar.gz            relocatable tarball
-#   dist/seemd_0.1.0_amd64.deb                   Debian/Ubuntu package (when dpkg-deb is available)
-#   dist/seemd-0.1.0-linux-x64.AppImage          only when appimagetool is on PATH
+#   dist/linux/liltmd-0.1.0-linux-x64/            staged tree
+#   dist/liltmd-0.1.0-linux-x64.tar.gz            relocatable tarball
+#   dist/liltmd_0.1.0_amd64.deb                   Debian/Ubuntu package (when dpkg-deb is available)
+#   dist/liltmd-0.1.0-linux-x64.AppImage          only when appimagetool is on PATH
 set -euo pipefail
 
-VERSION="${SEEMD_VERSION:-0.1.0}"
-APP_NAME="Seemd"
-BIN_NAME="seemd"
-BUNDLE_ID="dev.seemd.Seemd"
+VERSION="${LILTMD_VERSION:-0.1.0}"
+APP_NAME="LiltMD"
+BIN_NAME="liltmd"
+BUNDLE_ID="dev.liltmd.LiltMD"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -46,11 +46,11 @@ done
 BIN_PATH="target/release/${BIN_NAME}"
 if [[ ! -f "${BIN_PATH}" ]]; then
   echo "error: release binary not found at '${BIN_PATH}'." >&2
-  echo "       Build it first with: cargo build --release -p seemd-app" >&2
+  echo "       Build it first with: cargo build --release -p liltmd-app" >&2
   exit 1
 fi
 
-for required in "packaging/linux/seemd.desktop" "packaging/linux/dev.seemd.Seemd.metainfo.xml" "assets/icons/seemd.png"; do
+for required in "packaging/linux/liltmd.desktop" "packaging/linux/dev.liltmd.LiltMD.metainfo.xml" "assets/icons/liltmd.png"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file '${required}' is missing." >&2
     exit 1
@@ -59,8 +59,8 @@ done
 
 ICON_SIZES=(16 24 32 48 64 128 256 512)
 for size in "${ICON_SIZES[@]}"; do
-  if [[ ! -f "assets/icons/seemd-${size}.png" ]]; then
-    echo "error: required icon 'assets/icons/seemd-${size}.png' is missing." >&2
+  if [[ ! -f "assets/icons/liltmd-${size}.png" ]]; then
+    echo "error: required icon 'assets/icons/liltmd-${size}.png' is missing." >&2
     exit 1
   fi
 done
@@ -94,10 +94,10 @@ install_shared_tree() {
     "${dest}/share/doc/${BIN_NAME}"
   for size in "${ICON_SIZES[@]}"; do
     mkdir -p "${dest}/share/icons/hicolor/${size}x${size}/apps"
-    install -m 644 "assets/icons/seemd-${size}.png" "${dest}/share/icons/hicolor/${size}x${size}/apps/seemd.png"
+    install -m 644 "assets/icons/liltmd-${size}.png" "${dest}/share/icons/hicolor/${size}x${size}/apps/liltmd.png"
   done
-  install -m 644 "packaging/linux/seemd.desktop" "${dest}/share/applications/seemd.desktop"
-  install -m 644 "packaging/linux/dev.seemd.Seemd.metainfo.xml" "${dest}/share/metainfo/${BUNDLE_ID}.metainfo.xml"
+  install -m 644 "packaging/linux/liltmd.desktop" "${dest}/share/applications/liltmd.desktop"
+  install -m 644 "packaging/linux/dev.liltmd.LiltMD.metainfo.xml" "${dest}/share/metainfo/${BUNDLE_ID}.metainfo.xml"
   for doc in "README.md" "LICENSE"; do
     if [[ -f "${doc}" ]]; then
       install -m 644 "${doc}" "${dest}/share/doc/${BIN_NAME}/${doc}"
@@ -116,7 +116,7 @@ install_shared_tree "${STAGE_DIR}" "bin"
 install -m 755 "${BIN_PATH}" "${STAGE_DIR}/bin/${BIN_NAME}"
 
 if command -v desktop-file-validate >/dev/null 2>&1; then
-  desktop-file-validate "${STAGE_DIR}/share/applications/seemd.desktop"
+  desktop-file-validate "${STAGE_DIR}/share/applications/liltmd.desktop"
 fi
 if command -v appstreamcli >/dev/null 2>&1; then
   appstreamcli validate --no-net "${STAGE_DIR}/share/metainfo/${BUNDLE_ID}.metainfo.xml" || true
@@ -133,7 +133,7 @@ fi
 # ---------------------------------------------------------------------------
 # Debian package (.deb)
 # ---------------------------------------------------------------------------
-DEB_PATH="${DIST_DIR}/seemd_${VERSION}_${DEB_ARCH}.deb"
+DEB_PATH="${DIST_DIR}/liltmd_${VERSION}_${DEB_ARCH}.deb"
 if [[ "${WANT_DEB}" -eq 1 ]]; then
   if command -v dpkg-deb >/dev/null 2>&1; then
     echo "==> Building ${DEB_PATH}"
@@ -149,12 +149,12 @@ Version: ${VERSION}
 Section: editors
 Priority: optional
 Architecture: ${DEB_ARCH}
-Maintainer: Seemd Contributors <mokargas@users.noreply.github.com>
+Maintainer: LiltMD Contributors <mokargas@users.noreply.github.com>
 Installed-Size: $(du -sk "${DEB_ROOT}/usr" | cut -f1)
 Depends: libc6 (>= 2.31), libgcc-s1, libfontconfig1, libgtk-3-0, libwayland-client0, libxcb1, libxkbcommon0
 Recommends: xdg-utils
 Description: Native, GPU-accelerated Markdown editor and viewer
- Seemd combines a syntax-highlighted Markdown source editor, an inline WYSIWYG
+ LiltMD combines a syntax-highlighted Markdown source editor, an inline WYSIWYG
  editor and a fully rendered preview in one dockable workspace, all operating on
  a single source-preserving document.
  .
@@ -199,15 +199,15 @@ if [[ "${WANT_APPIMAGE}" -eq 1 ]] && command -v appimagetool >/dev/null 2>&1; th
   install_shared_tree "${APPDIR}/usr" "bin"
   install -m 755 "${BIN_PATH}" "${APPDIR}/usr/bin/${BIN_NAME}"
   # AppDir expects the top-level desktop file and icon as well.
-  install -m 644 "packaging/linux/seemd.desktop" "${APPDIR}/seemd.desktop"
-  install -m 644 "assets/icons/seemd.png" "${APPDIR}/seemd.png"
+  install -m 644 "packaging/linux/liltmd.desktop" "${APPDIR}/liltmd.desktop"
+  install -m 644 "assets/icons/liltmd.png" "${APPDIR}/liltmd.png"
   mkdir -p "${APPDIR}/usr/share/metainfo"
-  install -m 644 "packaging/linux/dev.seemd.Seemd.metainfo.xml" "${APPDIR}/usr/share/metainfo/${BUNDLE_ID}.metainfo.xml"
+  install -m 644 "packaging/linux/dev.liltmd.LiltMD.metainfo.xml" "${APPDIR}/usr/share/metainfo/${BUNDLE_ID}.metainfo.xml"
 
   cat > "${APPDIR}/AppRun" <<'APPRUN'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-exec "${HERE}/usr/bin/seemd" "$@"
+exec "${HERE}/usr/bin/liltmd" "$@"
 APPRUN
   chmod +x "${APPDIR}/AppRun"
 

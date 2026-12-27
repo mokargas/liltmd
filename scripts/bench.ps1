@@ -1,6 +1,6 @@
-# Runs the Seemd benchmark harness across presets and document sizes.
+# Runs the LiltMD benchmark harness across presets and document sizes.
 #
-#   pwsh scripts/bench.ps1                 # expects target\release\seemd.exe
+#   pwsh scripts/bench.ps1                 # expects target\release\liltmd.exe
 #   pwsh scripts/bench.ps1 -SkipBuild      # reuse an existing release binary
 #
 # Results are written to scripts/bench-results/<name>.json and printed as JSON.
@@ -12,19 +12,19 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 if (-not $SkipBuild) {
-    cargo build --release -p seemd-app
+    cargo build --release -p liltmd-app
 }
-$exe = Join-Path $root "target\release\seemd.exe"
+$exe = Join-Path $root "target\release\liltmd.exe"
 if (-not (Test-Path $exe)) {
-    $exeUnix = Join-Path $root "target/release/seemd"
-    if (Test-Path $exeUnix) { $exe = $exeUnix } else { throw "Release binary not found. Run: cargo build --release -p seemd-app" }
+    $exeUnix = Join-Path $root "target/release/liltmd"
+    if (Test-Path $exeUnix) { $exe = $exeUnix } else { throw "Release binary not found. Run: cargo build --release -p liltmd-app" }
 }
 
 python scripts/gen_bench_docs.py
 $data = Join-Path $root "scripts\bench-data"
 $outDir = Join-Path $root "scripts\bench-results"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$env:SEEMD_DATA_DIR = Join-Path $root "target\seemd-bench-data"
+$env:LILTMD_DATA_DIR = Join-Path $root "target\liltmd-bench-data"
 
 $runs = @(
     @("large-wysiwyg", "bench-large.md", "wysiwyg"),

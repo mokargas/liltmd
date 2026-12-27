@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Packages Seemd for Windows: the portable zip archive, plus an Inno Setup
+    Packages LiltMD for Windows: the portable zip archive, plus an Inno Setup
     installer when ISCC.exe is available.
 
 .DESCRIPTION
@@ -9,14 +9,14 @@
 
         pwsh packaging/windows/build-installer.ps1
 
-    Requires an existing release binary at target\release\seemd.exe. Build it
+    Requires an existing release binary at target\release\liltmd.exe. Build it
     first with:
 
-        cargo build --release -p seemd-app
+        cargo build --release -p liltmd-app
 
     Outputs are written to dist\:
-      * seemd-0.1.0-windows-x64.zip        portable: exe + docs (always)
-      * seemd-0.1.0-windows-x64-setup.exe  Inno Setup installer (when ISCC.exe
+      * liltmd-0.1.0-windows-x64.zip        portable: exe + docs (always)
+      * liltmd-0.1.0-windows-x64-setup.exe  Inno Setup installer (when ISCC.exe
                                            is found, or installed with
                                            -InstallInno)
 
@@ -100,7 +100,7 @@ function New-PortableZip {
         [Parameter(Mandatory = $true)][string]$Version
     )
 
-    $stageName = "seemd-$Version-windows-x64"
+    $stageName = "liltmd-$Version-windows-x64"
     $stageDir = Join-Path $DistDir $stageName
     $zipPath = Join-Path $DistDir "$stageName.zip"
 
@@ -108,10 +108,10 @@ function New-PortableZip {
         Remove-Item -LiteralPath $stageDir -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-    Copy-Item -LiteralPath $ExePath -Destination (Join-Path $stageDir "seemd.exe") -Force
-    $icon = Join-Path $RepoRoot "assets\icons\seemd.ico"
+    Copy-Item -LiteralPath $ExePath -Destination (Join-Path $stageDir "liltmd.exe") -Force
+    $icon = Join-Path $RepoRoot "assets\icons\liltmd.ico"
     if (Test-Path -LiteralPath $icon -PathType Leaf) {
-        Copy-Item -LiteralPath $icon -Destination (Join-Path $stageDir "seemd.ico") -Force
+        Copy-Item -LiteralPath $icon -Destination (Join-Path $stageDir "liltmd.ico") -Force
     }
 
     foreach ($doc in @("README.md", "LICENSE")) {
@@ -140,9 +140,9 @@ function New-PortableZip {
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location -LiteralPath $repoRoot
 
-$exePath = Join-Path $repoRoot "target\release\seemd.exe"
+$exePath = Join-Path $repoRoot "target\release\liltmd.exe"
 if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
-    Fail ("Release binary not found at '{0}'. Build it first with: cargo build --release -p seemd-app" -f $exePath)
+    Fail ("Release binary not found at '{0}'. Build it first with: cargo build --release -p liltmd-app" -f $exePath)
 }
 
 $distDir = Join-Path $repoRoot "dist"
@@ -170,18 +170,18 @@ if ($null -eq $iscc) {
     exit 0
 }
 
-$issPath = Join-Path $PSScriptRoot "seemd.iss"
+$issPath = Join-Path $PSScriptRoot "liltmd.iss"
 if (-not (Test-Path -LiteralPath $issPath -PathType Leaf)) {
     Fail "Inno Setup script not found at '$issPath'."
 }
 
 Write-Host "Using Inno Setup compiler: $iscc"
-& $iscc "/DSeemdVersion=$Version" $issPath
+& $iscc "/DLiltMDVersion=$Version" $issPath
 if ($LASTEXITCODE -ne 0) {
     Fail "Inno Setup failed with exit code $LASTEXITCODE. Check the compiler output above."
 }
 
-$installerPath = Join-Path $distDir "seemd-$Version-windows-x64-setup.exe"
+$installerPath = Join-Path $distDir "liltmd-$Version-windows-x64-setup.exe"
 if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) {
     Fail "Inno Setup finished but the expected installer was not found at '$installerPath'."
 }

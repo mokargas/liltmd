@@ -1,6 +1,6 @@
-# AGENTS.md: Working in the Seemd repository
+# AGENTS.md: Working in the LiltMD repository
 
-Seemd is a Rust workspace (`cargo`) with three crates. This file tells automated
+LiltMD is a Rust workspace (`cargo`) with three crates. This file tells automated
 agents and contributors how the code is organised, how to build and verify
 changes, and which rules are non-negotiable.
 
@@ -8,18 +8,18 @@ changes, and which rules are non-negotiable.
 
 | Crate | Path | Depends on egui? | Responsibility |
 | --- | --- | --- | --- |
-| `seemd-core` | `crates/seemd-core` | **No** | Rope-backed `Document`, validated `Transaction`s, undo/redo, comrak block model with exact byte ranges, pulldown-cmark inline spans, targeted edit operations, search/replace, syntect highlighting, atomic file IO, recovery store, stats. |
-| `seemd-render` | `crates/seemd-render` | Yes (`egui` only) | Native painter-based LaTeX math (`math.rs`) and Mermaid diagram (`mermaid.rs`) renderers. |
-| `seemd-app` | `crates/seemd-app` | Yes (`eframe`/`wgpu`) | Binary `seemd`: design system, dockable workspace, document tabs, Source / Visual / Preview views, outline, find, settings, automation. |
+| `liltmd-core` | `crates/liltmd-core` | **No** | Rope-backed `Document`, validated `Transaction`s, undo/redo, comrak block model with exact byte ranges, pulldown-cmark inline spans, targeted edit operations, search/replace, syntect highlighting, atomic file IO, recovery store, stats. |
+| `liltmd-render` | `crates/liltmd-render` | Yes (`egui` only) | Native painter-based LaTeX math (`math.rs`) and Mermaid diagram (`mermaid.rs`) renderers. |
+| `liltmd-app` | `crates/liltmd-app` | Yes (`eframe`/`wgpu`) | Binary `liltmd`: design system, dockable workspace, document tabs, Source / Visual / Preview views, outline, find, settings, automation. |
 
-Dependency direction is strictly `seemd-app → seemd-core` and
-`seemd-app → seemd-render`; the render crate never imports core or app logic.
+Dependency direction is strictly `liltmd-app → liltmd-core` and
+`liltmd-app → liltmd-render`; the render crate never imports core or app logic.
 
 ## Non-negotiable invariants
 
 1. **The document text is the single source of truth.** Views never own Markdown.
    Every change goes through `Document::apply(Transaction)` (or helpers in
-   `seemd_core::edit` / `seemd_core::search` that return a `Transaction`).
+   `liltmd_core::edit` / `liltmd_core::search` that return a `Transaction`).
 2. **Preserve untouched Markdown byte-for-byte.** Never re-render or
    re-serialize a whole document to make an edit. Use targeted edits against
    the block/cell/content ranges from the parsed model. Front matter, CRLF,
@@ -30,7 +30,7 @@ Dependency direction is strictly `seemd-app → seemd-core` and
    rejects out-of-bounds/overlapping edits; `Document::apply` additionally
    validates character boundaries against the rope and is atomic on error.
 4. **The engine stays independent of egui.** No `egui`/`eframe` imports in
-   `seemd-core`. Anything that can be tested headlessly belongs there.
+   `liltmd-core`. Anything that can be tested headlessly belongs there.
 5. **Never silently drop unsupported syntax.** Unknown or unsupported blocks
    render as a labelled raw card and can be edited in Source.
 6. **Design tokens only.** UI code reads colours/spacing from `theme.rs`
@@ -47,16 +47,16 @@ Dependency direction is strictly `seemd-app → seemd-core` and
 Run from the repository root (Windows PowerShell or any shell):
 
 ```bash
-cargo build -p seemd-app                      # debug (deps optimised, see Cargo.toml)
-cargo build --release -p seemd-app            # release binary: target/release/seemd(.exe)
+cargo build -p liltmd-app                      # debug (deps optimised, see Cargo.toml)
+cargo build --release -p liltmd-app            # release binary: target/release/liltmd(.exe)
 cargo test --workspace                        # unit + fidelity + renderer tests
-cargo test -p seemd-core --test fidelity      # Markdown fixtures only
+cargo test -p liltmd-core --test fidelity      # Markdown fixtures only
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
 `cargo clippy ... -- -D warnings` must be clean. Crate-level `#![allow(deprecated)]`
-and a few style allows live at the top of `crates/seemd-app/src/main.rs` because
+and a few style allows live at the top of `crates/liltmd-app/src/main.rs` because
 egui 0.38 deprecates APIs that are still functional; do not add new blanket
 allows elsewhere.
 
@@ -64,13 +64,13 @@ allows elsewhere.
 
 ```powershell
 # Real UI → PNG, exits automatically. Uses isolated defaults, never user config.
-target\debug\seemd.exe --screenshot out.png --theme dark --demo default --preset wysiwyg
-target\debug\seemd.exe --screenshot out.png --theme light --demo table_edit --preset default
-target\debug\seemd.exe --screenshot out.png --theme light --demo slash --preset default
-target\debug\seemd.exe --screenshot out.png --theme light --demo select --preset default
-target\debug\seemd.exe --screenshot out.png --theme light --demo typing --preset wysiwyg --type "Hello **world**"
+target\debug\liltmd.exe --screenshot out.png --theme dark --demo default --preset wysiwyg
+target\debug\liltmd.exe --screenshot out.png --theme light --demo table_edit --preset default
+target\debug\liltmd.exe --screenshot out.png --theme light --demo slash --preset default
+target\debug\liltmd.exe --screenshot out.png --theme light --demo select --preset default
+target\debug\liltmd.exe --screenshot out.png --theme light --demo typing --preset wysiwyg --type "Hello **world**"
 # Benchmarks (release recommended): prints JSON and writes --bench-out
-target\release\seemd.exe --bench --open doc.md --preset reading --bench-out report.json
+target\release\liltmd.exe --bench --open doc.md --preset reading --bench-out report.json
 ```
 
 Demo names: `default`, `table`, `table_edit`, `math`, `slash`, `select`,
@@ -81,21 +81,21 @@ Demo names: `default`, `table`, `table_edit`, `math`, `slash`, `select`,
 `--chrome-density <0|1|2>`, `--click <x,y;x2,y2>` (scripted pointer
 clicks, delivered as raw input so they behave like real clicks), `--click-frame <n>`,
 `--keys <Enter,ArrowDown,Ctrl+Z,text:literal,…>` (one key per frame; env fallbacks
-`SEEMD_TYPE` / `SEEMD_KEYS` avoid PowerShell quoting issues). When adding UI, capture both light and dark screenshots and
+`LILTMD_TYPE` / `LILTMD_KEYS` avoid PowerShell quoting issues). When adding UI, capture both light and dark screenshots and
 inspect them critically before claiming the work is done.
 
-Set `SEEMD_DATA_DIR` to redirect config/recovery storage during manual testing.
+Set `LILTMD_DATA_DIR` to redirect config/recovery storage during manual testing.
 
-## Where things live (`seemd-app/src`)
+## Where things live (`liltmd-app/src`)
 
 | File | Contents |
 | --- | --- |
 | `main.rs` | CLI parsing (`--screenshot`, `--bench`, `--demo`, …), window/icon setup, `eframe::run_native`. |
-| `app.rs` | `SeemdApp` state, document lifecycle, transactions, presets, search commands, shortcuts, background polling (parse results, external changes, recovery snapshots, debounced config save). |
+| `app.rs` | `LiltMdApp` state, document lifecycle, transactions, presets, search commands, shortcuts, background polling (parse results, external changes, recovery snapshots, debounced config save). |
 | `app_ui.rs` | `eframe::App::ui` composition: tab bar + app menu, toolbar, sidebar (outline / find), dock area, banners, status bar, toasts, modals, recovery prompt, automation frame loop. |
 | `config.rs` | `Config` (theme mode + theme family, typography incl. typeface, interface scale and density, toolbar groups/position, window, presets, recent files), persisted atomically. |
 | `theme.rs` | `ThemeMode`, `ResolvedTheme`, `Palette` (light/dark), `SyntaxPalette`, `Metrics` (scaled), `DocFont`, `TypographySettings`, `Theme::apply_global`, chrome density factor. |
-| `themes.rs` | Theme sets (Seemd, Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub), `ThemeSpec` → palette derivation, custom theme JSON files in `<data dir>/themes/`, preview swatches. |
+| `themes.rs` | Theme sets (LiltMD, Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub), `ThemeSpec` → palette derivation, custom theme JSON files in `<data dir>/themes/`, preview swatches. |
 | `fonts.rs` | Bundled font registration (Fira Sans, Spectral, IBM Plex Mono, Phosphor icons), named families, interface scale (`set_ui_scale`/`ui_scale`/`fs`). |
 | `widgets.rs` | Bespoke controls: icon/toolbar/text buttons, chips, segmented control, stepper, switch, input field, menu item, kbd, separators, brand mark. |
 | `workspace.rs` | `Pane` enum, built-in presets (`build_preset`), `egui_dock` styling, pane open/close/focus helpers. |
@@ -113,8 +113,8 @@ Set `SEEMD_DATA_DIR` to redirect config/recovery storage during manual testing.
 
 ## Common change recipes
 
-- **Add a Markdown construct or fix block parsing:** edit `seemd-core/src/markdown.rs`, add unit tests there plus a fixture case in `crates/seemd-core/tests/fixtures` and assertions in `tests/fidelity.rs`. Then render it in `rich.rs` (and in `views/source.rs` and `views/visual.rs`'s code editor if syntax styling applies).
-- **Add a targeted edit operation:** add a pure function in `seemd-core/src/edit.rs` returning `Option<Transaction>`; unit test it with `Transaction::apply_to_string` and undo/redo through `Document`. Wire it to UI commands in `views/visual.rs` / `commands.rs`.
+- **Add a Markdown construct or fix block parsing:** edit `liltmd-core/src/markdown.rs`, add unit tests there plus a fixture case in `crates/liltmd-core/tests/fixtures` and assertions in `tests/fidelity.rs`. Then render it in `rich.rs` (and in `views/source.rs` and `views/visual.rs`'s code editor if syntax styling applies).
+- **Add a targeted edit operation:** add a pure function in `liltmd-core/src/edit.rs` returning `Option<Transaction>`; unit test it with `Transaction::apply_to_string` and undo/redo through `Document`. Wire it to UI commands in `views/visual.rs` / `commands.rs`.
 - **Add a toolbar/menu action:** add to `app_ui.rs` (`show_toolbar` / `show_app_menu`) and register a shortcut in `app.rs::handle_shortcuts`. Keep `ToolbarGroups` in `config.rs` in mind.
 - **Add a slash command:** add a `SlashCommand` in `views/visual.rs::slash_commands` and handle its `SlashAction` in `apply_slash_action`.
 - **Add a design token:** add the field to `Palette` in `theme.rs` with both `light()` and `dark()` values and derive it in `themes.rs::palette_from_spec`; never inline colours. Text/icon sizes in chrome go through `fonts::fs(base)`; control sizes/height/padding use `theme.unit()` or `theme.control_height()` so Interface scale and density keep working.
@@ -125,7 +125,7 @@ Set `SEEMD_DATA_DIR` to redirect config/recovery storage during manual testing.
 
 ## Threading and performance rules
 
-- UI thread must not block: large documents (> `SYNC_PARSE_LIMIT`, 400 KB) are parsed on the `seemd-parse` worker; results are applied only if `revision` is current.
+- UI thread must not block: large documents (> `SYNC_PARSE_LIMIT`, 400 KB) are parsed on the `liltmd-parse` worker; results are applied only if `revision` is current.
 - Cache by revision, not by time: `SourceState::code_cache`, `PreviewState::height_cache`, per-view `text`/`positions`. Clear caches on revision changes.
 - Virtualize long lists of blocks: render only blocks within the viewport ± overscan and estimate the rest (`rich::estimate_block_height`).
 - Background parsing requests are coalesced; the worker drops stale revisions.
@@ -133,8 +133,8 @@ Set `SEEMD_DATA_DIR` to redirect config/recovery storage during manual testing.
 
 ## Testing rules
 
-- Every engine change needs tests in `seemd-core`. Fidelity tests use real Markdown fixtures under `crates/seemd-core/tests/fixtures`.
-- Renderer changes need tests in `seemd-render` (`egui::__run_test_ui` is used for smoke tests).
+- Every engine change needs tests in `liltmd-core`. Fidelity tests use real Markdown fixtures under `crates/liltmd-core/tests/fixtures`.
+- Renderer changes need tests in `liltmd-render` (`egui::__run_test_ui` is used for smoke tests).
 - App tests cover pure logic (config round-trip, sync state machine, edit commands returning transactions); widget behaviour is validated with automation screenshots.
 - Record defects found and how they were resolved in `docs/RETRO.md`.
 
@@ -150,5 +150,5 @@ Set `SEEMD_DATA_DIR` to redirect config/recovery storage during manual testing.
 - The source editor's highlighter styles per top-level block (local run lists); the earlier whole-document run-splitting algorithm was O(blocks × runs) and made the Source preset unusable on 4,000-line files.
 - Legacy configs may still contain `serif_body: true/false`; `TypographySettings` ignores unknown fields and uses `doc_font` (Serif/Sans/Mono) instead.
 - A new document must be focusable in every view: `new_document` opens a synthetic empty inline edit in the Visual view and sets `SourceState::focus_requested` for the Source editor. Text in chrome is sized with `fonts::fs`; raw `FontId::new(13.0, …)` in a view will not follow the Interface scale.
-- `seemd-app` uses `windows_subsystem = "windows"` in release; `--bench` output is still visible when stdout is redirected.
-- Automation runs must not open recovered snapshots or persist preferences; `SeemdApp::new` guards this with `is_automation`.
+- `liltmd-app` uses `windows_subsystem = "windows"` in release; `--bench` output is still visible when stdout is redirected.
+- Automation runs must not open recovered snapshots or persist preferences; `LiltMdApp::new` guards this with `is_automation`.

@@ -5,13 +5,13 @@ This document reports what was measured on the development machine, how it was m
 ## 1. Methodology
 
 ```bash
-cargo build --release -p seemd-app
-target/release/seemd --bench --open doc.md --preset wysiwyg --bench-out report.json
+cargo build --release -p liltmd-app
+target/release/liltmd --bench --open doc.md --preset wysiwyg --bench-out report.json
 ```
 
 - **Startup** (`startup_ms`): wall time from process start to the first rendered frame being submitted (`Instant` at process start until the first `App::ui` finishes).
 - **Frame times** (`frame_ms_*`): wall time spent inside `eframe::App::ui` per frame (not GPU present time or vsync wait), recorded for every frame from startup through the measurement window (85–213 frames), reported as p50/p90/p99/max.
-- **Edit-to-preview latency** (`edit_to_parse_ms_*`): for each of 40 single-character edits typed at the end of the document (one per frame), the time from issuing `Document::apply` + `OpenDoc::refresh_parse` until the matching revision is parsed and visible to the views. For documents ≤ 400 KB this is the synchronous parse in the same frame; for larger documents it includes the hand-off to the `seemd-parse` worker and acceptance of its result. p50 and p95 over 39–40 samples.
+- **Edit-to-preview latency** (`edit_to_parse_ms_*`): for each of 40 single-character edits typed at the end of the document (one per frame), the time from issuing `Document::apply` + `OpenDoc::refresh_parse` until the matching revision is parsed and visible to the views. For documents ≤ 400 KB this is the synchronous parse in the same frame; for larger documents it includes the hand-off to the `liltmd-parse` worker and acceptance of its result. p50 and p95 over 39–40 samples.
 - **Memory** (`memory_mb`): process working set (RSS) at report time: Windows `GetProcessMemoryInfo`, Linux `/proc/self/status` `VmRSS`; not collected on macOS (reports 0).
 - **Documents:** `bench-large.md`: 160 KB, 4,305 lines, 1,465 blocks (500 sections mixing headings, paragraphs with inline bold/italic/code/links, bullet lists, tables, Rust code blocks and quotes; 100 Rust code blocks). `bench-huge.md`: 1.6 MB, 43,041 lines, 14,650 blocks (the same content repeated 10x). Both are produced deterministically by `scripts/gen_bench_docs.py`.
 - **Machine:** Windows 11 x64 desktop with a discrete GPU (Vulkan backend via wgpu), release build (`lto = "thin"`, `codegen-units = 4`, `opt-level = 3`), warm file cache, run through `scripts/bench.ps1`. These are single-run harness numbers from one machine; they are evidence of the order of magnitude and of the absence of stalls, not a cross-hardware guarantee.
@@ -59,7 +59,7 @@ Debug-build screenshot runs (not representative of latency, included for scale):
 
 - **60+ FPS (≤ 16.7 ms/frame):** met at p50 and p90 for WYSIWYG, Reading and Source on the 160 KB document, and at p90 for both 1.6 MB configurations. Two configurations on the 160 KB document exceed 16.7 ms at p90 or p99: Split is 18.95 ms at p90 (13.13 ms median) and Source is 28.85 ms at p99 (its p90 is 14.36 ms). In those presets, the visible text is held by a single `egui::TextEdit` whose layout is rebuilt for the visible text on change and when scrolling exposes new content; the 100 Rust code blocks in this document are also syntect-highlighted in the full-document source job. WYSIWYG and Reading, which render only the blocks near the viewport, stay comfortably inside budget at p99 (11.1 ms and 5.8 ms at 160 KB; 17.3 ms and 8.7 ms at 1.6 MB).
 - **The single slow frame is always the first one:** `frame_max_index` is 0 in all six runs. Frame 0 lays out the initial document (all 100 code blocks highlighted for the first time in Source/Split, first paint of the visible blocks in Visual/Preview, egui/wgpu warm-up). After that, the slowest frame on the 160 KB document is bounded by the p99 figures above, and on the 1.6 MB document no frame after frame 0 exceeds the p99 plus a few milliseconds.
-- **Under 16 ms edit-to-preview:** met with a wide margin for the 160 KB document (p95 3.3–3.7 ms) in every preset. For the 1.6 MB document the full parse takes 74–81 ms and runs on the `seemd-parse` worker thread: the UI keeps rendering and scrolling during that time (frames remain 3–13 ms p50), and the views update when the worker's result for the current revision arrives. This is the intended behaviour for very large documents (see limits).
+- **Under 16 ms edit-to-preview:** met with a wide margin for the 160 KB document (p95 3.3–3.7 ms) in every preset. For the 1.6 MB document the full parse takes 74–81 ms and runs on the `liltmd-parse` worker thread: the UI keeps rendering and scrolling during that time (frames remain 3–13 ms p50), and the views update when the worker's result for the current revision arrives. This is the intended behaviour for very large documents (see limits).
 - **No stalls on large documents:** the 1.6 MB stress run shows no main-thread stall after the first paint; scrolling and editing never block the UI thread.
 - **Memory:** 247–303 MiB RSS for documents of 160 KB–1.6 MB, dominated by the egui/wgpu stack, font atlas and glyph cache; document storage is a Rope (a few MB at most) and parsed models are recycled per revision.
 
@@ -99,7 +99,7 @@ Source p50 is now ~6.6 ms (from 10.9 ms before caching) and Split p90 13.2 ms; t
 - **Per-block source highlighting.** The first Source implementation applied syntax styles to a whole-document run list (`set_range` rebuilt the run vector on every style change), which is O(blocks × runs) and made the Source preset take 240–680 ms per frame on the 164 KB document. `build_markdown_job` now computes local run lists per top-level block and appends them in order; source frame time dropped to ~10 ms p50 and the 1.6 MB document became usable at all. The same per-block approach is used by the Visual inline highlight job.
 - **Virtualized Visual and Preview.** Both views keep `positions: Vec<(start_byte, top, height)>` from the previous frame, measure heights once per block and cache them by start byte (invalidated when the parsed revision changes), and only render blocks within the viewport ± 700–900 px, estimating the rest with `rich::estimate_block_height`. Synchronized-scroll targets and the top-visible-block anchor are computed from the cached positions rather than from laid-out widgets.
 - **Revision-keyed caches.** The source mirror, preview text, visual text, measured heights and inline jobs are keyed by document/parse revision and only updated when it changes; incremental edits are applied through the 512-entry revision log instead of copying the rope. The syntax-highlight cache for fenced code blocks is keyed by `(content_start, content_end, hash(language))` and is *not* cleared on edits: an earlier version cleared it on every keystroke, which forced all 100 code blocks to be re-highlighted on each typed character (p90 26 ms, max 52 ms on the 160 KB document). With the persistent cache and per-block source styling, Source p90 dropped to ~14 ms.
-- **Background parsing for large files.** Documents over `SYNC_PARSE_LIMIT` (400 KB) are sent to the `seemd-parse` worker; requests are coalesced per document and superseded revisions are dropped before parsing.
+- **Background parsing for large files.** Documents over `SYNC_PARSE_LIMIT` (400 KB) are sent to the `liltmd-parse` worker; requests are coalesced per document and superseded revisions are dropped before parsing.
 - **Minimal edits.** Typing a character produces one `TextEdit` splice from `minimal_diff`; the Rope updates in O(log n). Undo coalescing keeps the history small.
 - **Event-driven painting.** Repaints are requested only for background parse completion, automation, toasts and animations; an idle window does not redraw (egui + wgpu present on demand).
 - **Native painter renderers.** Math and Mermaid are laid out and painted directly on the egui painter with cached galleys; no DOM, no web view, no image rasterisation.
@@ -116,12 +116,12 @@ Source p50 is now ~6.6 ms (from 10.9 ms before caching) and Split p90 13.2 ms; t
 
 ```bash
 # 1. Build the release binary
-cargo build --release -p seemd-app
+cargo build --release -p liltmd-app
 # 2. Generate the two benchmark documents and run every preset
 pwsh scripts/bench.ps1 -SkipBuild        # or omit -SkipBuild to build first
 # 3. Or run a single configuration by hand
 python scripts/gen_bench_docs.py
-cargo run --release -p seemd-app -- --bench --open scripts/bench-data/bench-large.md --preset wysiwyg --bench-out report.json
+cargo run --release -p liltmd-app -- --bench --open scripts/bench-data/bench-large.md --preset wysiwyg --bench-out report.json
 ```
 
 `scripts/gen_bench_docs.py` deterministically produces `scripts/bench-data/bench-large.md` and `bench-huge.md`; `scripts/bench.ps1` runs all six configurations and writes JSON to `scripts/bench-results/` (the JSON files from the recording run are kept in that folder). To compare a change, run the same script before and after on the same machine; `--bench` always starts from default configuration and never reads user preferences.

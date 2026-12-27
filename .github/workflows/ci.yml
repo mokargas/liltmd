@@ -65,7 +65,7 @@ jobs:
         id: version
         shell: bash
         run: |
-          package=$(cargo pkgid --locked -p seemd-app)
+          package=$(cargo pkgid --locked -p liltmd-app)
           version=${package##*#}
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [[ $GITHUB_REF == refs/tags/v* ]]; then
@@ -89,18 +89,18 @@ jobs:
     name: Package (${{ matrix.os }})
     needs: check
     env:
-      SEEMD_VERSION: ${{ needs.check.outputs.version }}
+      LILTMD_VERSION: ${{ needs.check.outputs.version }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            artifact: seemd-windows
+            artifact: liltmd-windows
           - os: macos-latest
-            artifact: seemd-macos
+            artifact: liltmd-macos
           - os: ubuntu-22.04
-            artifact: seemd-linux
+            artifact: liltmd-linux
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -135,12 +135,12 @@ jobs:
         run: choco install innosetup -y --no-progress
 
       - name: Build release binary
-        run: cargo build --locked --release -p seemd-app
+        run: cargo build --locked --release -p liltmd-app
 
       - name: Package for Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/windows/build-installer.ps1 -InstallInno -Version $env:SEEMD_VERSION
+        run: ./packaging/windows/build-installer.ps1 -InstallInno -Version $env:LILTMD_VERSION
 
       - name: Package for macOS
         if: runner.os == 'macOS'
@@ -247,7 +247,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: seemd-*
+          pattern: liltmd-*
           merge-multiple: true
           path: dist
       - name: Verify downloads and extract release notes
@@ -257,12 +257,12 @@ jobs:
         run: |
           python3 scripts/release_notes.py "$VERSION" > notes.md
           cd dist
-          for file in seemd-"$VERSION"-windows-x64{.zip,-setup.exe} \
-                      seemd-"$VERSION"-macos-*.{zip,dmg} \
-                      seemd-"$VERSION"-linux-x64.tar.gz seemd_"$VERSION"_amd64.deb; do
+          for file in liltmd-"$VERSION"-windows-x64{.zip,-setup.exe} \
+                      liltmd-"$VERSION"-macos-*.{zip,dmg} \
+                      liltmd-"$VERSION"-linux-x64.tar.gz liltmd_"$VERSION"_amd64.deb; do
             test -s "$file" || { echo "Missing package: $file"; exit 1; }
           done
-          sha256sum seemd* > SHA256SUMS
+          sha256sum liltmd* > SHA256SUMS
       - name: Publish packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -274,7 +274,7 @@ jobs:
               exit 0
             fi
           else
-            gh release create "$tag" --verify-tag --draft --title "Seemd $tag" --notes-file notes.md
+            gh release create "$tag" --verify-tag --draft --title "LiltMD $tag" --notes-file notes.md
           fi
           gh release upload "$tag" dist/* --clobber
           gh release edit "$tag" --draft=false --notes-file notes.md

@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""Generate the Seemd icon set.
+"""Generate the LiltMD icon set.
 
 Deterministic, dependency-light (Pillow only) generator for every icon asset
-shipped by the Seemd desktop app:
+shipped by the LiltMD desktop app:
 
-    assets/icons/seemd-{16,24,32,48,64,128,256,512,1024}.png
-    assets/icons/seemd.ico    (16, 24, 32, 48, 64, 128, 256)
-    assets/icons/seemd.icns   (ic07..ic14 plus icp4..icp6, PNG chunks)
-    assets/icons/seemd.png    (256x256 copy used by Linux packaging)
+    assets/icons/liltmd-{16,24,32,48,64,128,256,512,1024}.png
+    assets/icons/liltmd.ico    (16, 24, 32, 48, 64, 128, 256)
+    assets/icons/liltmd.icns   (ic07..ic14 plus icp4..icp6, PNG chunks)
+    assets/icons/liltmd.png    (256x256 copy used by Linux packaging)
 
-Design: a persimmon squircle tile with transparent corners holding a single
-folded paper ribbon "S". The ribbon is custom geometry (two circular bends
-joined by a slanted middle run, with angled cut ends) rendered in ivory. At
-the waist the ribbon folds over: the reverse side shows as a warm peach band
-bounded by two diagonal creases that radiate from the inner corners, with a
-subtle cast shadow and edge highlight. Strong negative space keeps the S
-legible down to 16px. Everything is drawn at 4x supersampling and downsampled
-with LANCZOS.
+Design: a sage green squircle tile with transparent corners holding a single
+folded paper L. The ivory downstroke turns into a rising swash, exposing
+the mint underside at the bend. Draw at 4x and downsample with LANCZOS.
 
 Usage:
     python scripts/make_icon.py
@@ -41,30 +36,17 @@ CANVAS = BASE * SUPERSAMPLE
 SIZES = [16, 24, 32, 48, 64, 128, 256, 512, 1024]
 ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
 
-# Persimmon tile.
-TILE_TOP = (240, 111, 62)
-TILE_BOTTOM = (214, 76, 40)
+# Sage tile.
+TILE_TOP = (108, 179, 141)
+TILE_BOTTOM = (52, 110, 80)
 TILE_EXPONENT = 3.8
 
 # Paper ribbon.
 IVORY_LIGHT = (255, 250, 242)
-IVORY_DEEP = (252, 236, 218)
-PEACH_LIGHT = (255, 199, 160)
-PEACH_DEEP = (242, 162, 118)
-CREASE = (194, 108, 72)
-HIGHLIGHT = (255, 234, 212)
-SHADOW = (122, 36, 12)
-
-# Ribbon geometry in 1024-space.
-RIBBON_WIDTH = 168.0
-BEND_RADIUS = 128.0
-MIDDLE_SLANT_DEG = 15.0
-MIDDLE_LENGTH = 170.0
-BAR_LENGTH = 305.0
-END_CUT_SLANT = RIBBON_WIDTH * 0.26
-FOLD_START = 0.335
-FOLD_END = 0.665
-FOLD_CREASE_SLANT = RIBBON_WIDTH * 0.25
+IVORY_DEEP = (252, 251, 248)
+MINT_LIGHT = (190, 234, 208)
+MINT_DEEP = (124, 189, 153)
+SHADOW = (8, 21, 14)
 
 
 def px(value: float) -> int:
@@ -83,143 +65,6 @@ def squircle_polygon(steps: int = 720) -> list[tuple[int, int]]:
         y = half + half * (1 if sin_t >= 0 else -1) * abs(sin_t) ** exponent
         points.append((px(x), px(y)))
     return points
-
-
-def build_path():
-    """Sample the S spine as (x, y, tx, ty, arclength) in 1024-space.
-
-    The path is top bar -> upper-left bend -> slanted middle -> lower-right
-    bend -> bottom bar. It is rotationally symmetric about the tile centre.
-    """
-    slant = math.radians(MIDDLE_SLANT_DEG)
-    c1 = (0.0, 0.0)
-    p1 = (c1[0] - BEND_RADIUS * math.sin(slant), c1[1] + BEND_RADIUS * math.cos(slant))
-    p2 = (p1[0] + MIDDLE_LENGTH * math.cos(slant), p1[1] + MIDDLE_LENGTH * math.sin(slant))
-    c2 = (p2[0] - BEND_RADIUS * math.sin(slant), p2[1] + BEND_RADIUS * math.cos(slant))
-    top_y = c1[1] - BEND_RADIUS
-    bottom_y = c2[1] + BEND_RADIUS
-
-    raw = [
-        (c1[0] + BAR_LENGTH, top_y, -1.0, 0.0),
-        (c1[0], top_y, -1.0, 0.0),
-    ]
-    steps = 320
-    a0, a1 = 270.0, 90.0 + MIDDLE_SLANT_DEG
-    for i in range(1, steps + 1):
-        theta = math.radians(a0 + (a1 - a0) * i / steps)
-        raw.append(
-            (
-                c1[0] + BEND_RADIUS * math.cos(theta),
-                c1[1] + BEND_RADIUS * math.sin(theta),
-                math.sin(theta),
-                -math.cos(theta),
-            )
-        )
-    raw.append((p2[0], p2[1], math.cos(slant), math.sin(slant)))
-    b0 = MIDDLE_SLANT_DEG - 90.0
-    for i in range(1, steps + 1):
-        theta = math.radians(b0 + (90.0 - b0) * i / steps)
-        raw.append(
-            (
-                c2[0] + BEND_RADIUS * math.cos(theta),
-                c2[1] + BEND_RADIUS * math.sin(theta),
-                -math.sin(theta),
-                math.cos(theta),
-            )
-        )
-    raw.append((c2[0] - BAR_LENGTH, bottom_y, -1.0, 0.0))
-
-    samples = []
-    length = 0.0
-    prev = None
-    for x, y, tx, ty in raw:
-        tangent = math.hypot(tx, ty) or 1.0
-        tx, ty = tx / tangent, ty / tangent
-        if prev is not None:
-            length += math.hypot(x - prev[0], y - prev[1])
-        samples.append((x, y, tx, ty, length))
-        prev = (x, y)
-    total = length
-
-    xs = [sample[0] for sample in samples]
-    ys = [sample[1] for sample in samples]
-    half = RIBBON_WIDTH / 2
-    offset_x = BASE / 2 - (min(xs) - half + max(xs) + half) / 2
-    offset_y = BASE / 2 - (min(ys) - half + max(ys) + half) / 2
-    samples = [
-        (x + offset_x, y + offset_y, tx, ty, s)
-        for x, y, tx, ty, s in samples
-    ]
-    return samples, total
-
-
-def at_s(samples, total: float, s: float):
-    s = max(0.0, min(total, s))
-    lo, hi = 0, len(samples) - 1
-    while hi - lo > 1:
-        mid = (lo + hi) // 2
-        if samples[mid][4] <= s:
-            lo = mid
-        else:
-            hi = mid
-    x0, y0, tx0, ty0, s0 = samples[lo]
-    x1, y1, tx1, ty1, s1 = samples[hi]
-    f = 0.0 if s1 == s0 else (s - s0) / (s1 - s0)
-    return (
-        x0 + (x1 - x0) * f,
-        y0 + (y1 - y0) * f,
-        tx0 + (tx1 - tx0) * f,
-        ty0 + (ty1 - ty0) * f,
-    )
-
-
-def cross_section(samples, total: float, s: float, slant: float = 0.0):
-    x, y, tx, ty = at_s(samples, total, s)
-    tangent = math.hypot(tx, ty) or 1.0
-    tx, ty = tx / tangent, ty / tangent
-    nx, ny = -ty, tx
-    half = RIBBON_WIDTH / 2
-    a = (x + nx * half + tx * slant, y + ny * half + ty * slant)
-    b = (x - nx * half - tx * slant, y - ny * half - ty * slant)
-    return a, b, (tx, ty)
-
-
-def ribbon_polygon(
-    samples,
-    total: float,
-    s0: float,
-    s1: float,
-    start_cut: float = 0.0,
-    end_cut: float = 0.0,
-) -> list[tuple[int, int]]:
-    """Closed ribbon slice between arclength s0 and s1 (1024-space -> px)."""
-    half = RIBBON_WIDTH / 2
-    left: list[tuple[float, float]] = []
-    right: list[tuple[float, float]] = []
-
-    x, y, tx, ty = at_s(samples, total, s0)
-    tangent = math.hypot(tx, ty) or 1.0
-    tx, ty = tx / tangent, ty / tangent
-    nx, ny = -ty, tx
-    left.append((x + nx * half + tx * start_cut, y + ny * half + ty * start_cut))
-    right.append((x - nx * half - tx * start_cut, y - ny * half - ty * start_cut))
-
-    for sample in samples:
-        if s0 < sample[4] < s1:
-            x, y, tx, ty, _ = sample
-            nx, ny = -ty, tx
-            left.append((x + nx * half, y + ny * half))
-            right.append((x - nx * half, y - ny * half))
-
-    x, y, tx, ty = at_s(samples, total, s1)
-    tangent = math.hypot(tx, ty) or 1.0
-    tx, ty = tx / tangent, ty / tangent
-    nx, ny = -ty, tx
-    left.append((x + nx * half + tx * end_cut, y + ny * half + ty * end_cut))
-    right.append((x - nx * half - tx * end_cut, y - ny * half - ty * end_cut))
-
-    points = left + right[::-1]
-    return [(px(x), px(y)) for x, y in points]
 
 
 def vertical_color(top, bottom, y0: float = 0.0, y1: float = 1.0) -> Image.Image:
@@ -250,7 +95,7 @@ def alpha_gradient(peak: int, start: float, end: float) -> Image.Image:
 
 
 def build_tile() -> tuple[Image.Image, Image.Image]:
-    """Persimmon squircle with subtle sheen, shade and rim highlight."""
+    """Sage squircle with subtle sheen, shade and rim highlight."""
     img = Image.new("RGBA", (CANVAS, CANVAS), (0, 0, 0, 0))
     mask = Image.new("L", (CANVAS, CANVAS), 0)
     ImageDraw.Draw(mask).polygon(squircle_polygon(), fill=255)
@@ -268,7 +113,7 @@ def build_tile() -> tuple[Image.Image, Image.Image]:
     shade_alpha = Image.composite(
         alpha_gradient(38, 1.0, 0.62), Image.new("L", (CANVAS, CANVAS), 0), mask
     )
-    shade = Image.new("RGBA", (CANVAS, CANVAS), (120, 30, 8, 255))
+    shade = Image.new("RGBA", (CANVAS, CANVAS), (*SHADOW, 255))
     shade.putalpha(shade_alpha)
     img.alpha_composite(shade)
 
@@ -283,7 +128,7 @@ def build_tile() -> tuple[Image.Image, Image.Image]:
         for x, y in squircle_polygon()
     ]
     draw_rim.line(
-        outline + [outline[0]], fill=(255, 236, 220, 46), width=px(3), joint="curve"
+        outline + [outline[0]], fill=(*IVORY_LIGHT, 46), width=px(3), joint="curve"
     )
     rim_alpha = Image.composite(
         rim.split()[3], Image.new("L", (CANVAS, CANVAS), 0), mask
@@ -294,107 +139,31 @@ def build_tile() -> tuple[Image.Image, Image.Image]:
 
 
 def render_master() -> Image.Image:
-    """Render the icon at 4096x4096 (4x supersampled from 1024-space)."""
-    samples, total = build_path()
-    img, tile_mask = build_tile()
+    img, _ = build_tile()
 
-    ribbon_mask = Image.new("L", (CANVAS, CANVAS), 0)
-    ImageDraw.Draw(ribbon_mask).polygon(
-        ribbon_polygon(
-            samples, total, 0.0, total, start_cut=END_CUT_SLANT, end_cut=-END_CUT_SLANT
-        ),
-        fill=255,
-    )
+    def curve(a, b, c, d):
+        for i in range(129):
+            t = i / 128
+            u = 1 - t
+            yield tuple(
+                px(u**3 * w + 3 * u*u*t * x + 3 * u*t*t * y + t**3 * z)
+                for w, x, y, z in zip(a, b, c, d)
+            )
 
-    # Paper drop shadow: broad soft lift plus a tight contact shadow.
-    for blur, strength, offset_y in ((18, 0.40, 20), (5, 0.30, 8)):
-        alpha = ribbon_mask.filter(ImageFilter.GaussianBlur(px(blur))).point(
-            lambda value, strength=strength: int(value * strength)
-        )
-        layer = Image.new("RGBA", (CANVAS, CANVAS), SHADOW + (0,))
-        layer.putalpha(alpha)
-        img.alpha_composite(layer, (0, px(offset_y)))
+    # The foot curls up at the right, with a straight cut across the tip.
+    upper = list(curve((430, 590), (540, 590), (650, 590), (770, 462)))
+    lower = list(curve((838, 638), (748, 746), (610, 798), (446, 798)))
+    turn = list(curve((446, 798), (304, 798), (248, 745), (248, 650)))
+    stem = [(px(304), px(188)), (px(488), px(146))]
+    mask = Image.new("L", img.size)
+    ImageDraw.Draw(mask).polygon(stem + upper + lower + turn, fill=255)
+    shadow = mask.filter(ImageFilter.GaussianBlur(px(18))).point(lambda a: a * 0.38)
+    img.paste(SHADOW, (0, px(16), CANVAS, CANVAS + px(16)), shadow)
+    img.paste(vertical_color(IVORY_LIGHT, IVORY_DEEP), mask=mask)
 
-    # Clip shadow bleed to the tile so the corners stay transparent.
-    red, green, blue, alpha = img.split()
-    alpha = Image.composite(alpha, Image.new("L", (CANVAS, CANVAS), 0), tile_mask)
-    img = Image.merge("RGBA", (red, green, blue, alpha))
-
-    # Warm peach fold: the ribbon's reverse side across the waist.
-    s0 = FOLD_START * total
-    s1 = FOLD_END * total
-    slant = FOLD_CREASE_SLANT
-    peach_mask = Image.new("L", (CANVAS, CANVAS), 0)
-    ImageDraw.Draw(peach_mask).polygon(
-        ribbon_polygon(samples, total, s0, s1, start_cut=slant, end_cut=-slant),
-        fill=255,
-    )
-    ivory_mask = Image.composite(
-        Image.new("L", (CANVAS, CANVAS), 0), ribbon_mask, peach_mask
-    )
-
-    # Soft shadow cast by the folded layer onto the ivory beyond each crease.
-    for s, direction, crease_slant in ((s0, -1.0, slant), (s1, 1.0, -slant)):
-        a_pt, b_pt, (tx, ty) = cross_section(samples, total, s, crease_slant)
-        dx, dy = tx * direction * 7.0, ty * direction * 7.0
-        line_mask = Image.new("L", (CANVAS, CANVAS), 0)
-        ImageDraw.Draw(line_mask).line(
-            [
-                (px(a_pt[0] + dx), px(a_pt[1] + dy)),
-                (px(b_pt[0] + dx), px(b_pt[1] + dy)),
-            ],
-            fill=255,
-            width=px(12),
-        )
-        line_mask = line_mask.filter(ImageFilter.GaussianBlur(px(7)))
-        line_mask = Image.composite(
-            line_mask, Image.new("L", (CANVAS, CANVAS), 0), ivory_mask
-        )
-        layer = Image.new("RGBA", (CANVAS, CANVAS), CREASE + (0,))
-        layer.putalpha(line_mask.point(lambda value: int(value * 0.34)))
-        img.alpha_composite(layer)
-
-    # Ivory ribbon and peach fold fills (soft vertical shading).
-    ivory = vertical_color(IVORY_LIGHT, IVORY_DEEP, 0.14, 0.88)
-    ivory.putalpha(ivory_mask)
-    img.alpha_composite(ivory)
-    peach = vertical_color(PEACH_LIGHT, PEACH_DEEP, 0.28, 0.78)
-    peach.putalpha(peach_mask)
-    img.alpha_composite(peach)
-
-    # Fold creases: a warm edge highlight on the peach side and a crisp line.
-    for s, direction, crease_slant in ((s0, -1.0, slant), (s1, 1.0, -slant)):
-        a_pt, b_pt, (tx, ty) = cross_section(samples, total, s, crease_slant)
-        dx, dy = tx * -direction * 5.0, ty * -direction * 5.0
-        highlight_mask = Image.new("L", (CANVAS, CANVAS), 0)
-        ImageDraw.Draw(highlight_mask).line(
-            [
-                (px(a_pt[0] + dx), px(a_pt[1] + dy)),
-                (px(b_pt[0] + dx), px(b_pt[1] + dy)),
-            ],
-            fill=255,
-            width=px(5),
-        )
-        highlight_mask = Image.composite(
-            highlight_mask, Image.new("L", (CANVAS, CANVAS), 0), peach_mask
-        )
-        highlight = Image.new("RGBA", (CANVAS, CANVAS), HIGHLIGHT + (0,))
-        highlight.putalpha(highlight_mask.point(lambda value: int(value * 0.55)))
-        img.alpha_composite(highlight)
-
-        crease_mask = Image.new("L", (CANVAS, CANVAS), 0)
-        ImageDraw.Draw(crease_mask).line(
-            [(px(a_pt[0]), px(a_pt[1])), (px(b_pt[0]), px(b_pt[1]))],
-            fill=255,
-            width=px(3),
-        )
-        crease_mask = Image.composite(
-            crease_mask, Image.new("L", (CANVAS, CANVAS), 0), ribbon_mask
-        )
-        crease = Image.new("RGBA", (CANVAS, CANVAS), CREASE + (0,))
-        crease.putalpha(crease_mask.point(lambda value: int(value * 0.62)))
-        img.alpha_composite(crease)
-
+    fold = Image.new("L", img.size)
+    ImageDraw.Draw(fold).polygon([upper[0], *turn], fill=255)
+    img.paste(vertical_color(MINT_DEEP, MINT_LIGHT, 0.58, 0.78), mask=fold)
     return img
 
 
@@ -521,15 +290,15 @@ def write_outputs(master: Image.Image) -> dict[int, Image.Image]:
     images = {size: downsample(master, size) for size in sorted(set(SIZES + ICO_SIZES))}
 
     for size in SIZES:
-        images[size].save(OUT_DIR / f"seemd-{size}.png", format="PNG", optimize=True)
+        images[size].save(OUT_DIR / f"liltmd-{size}.png", format="PNG", optimize=True)
 
     # Classic 32-bit DIB frames for small sizes, PNG for 256px.
-    write_ico(OUT_DIR / "seemd.ico", images)
+    write_ico(OUT_DIR / "liltmd.ico", images)
 
-    write_icns(OUT_DIR / "seemd.icns", images)
+    write_icns(OUT_DIR / "liltmd.icns", images)
 
     # 256px master copy for Linux hicolor theme installation.
-    images[256].save(OUT_DIR / "seemd.png", format="PNG", optimize=True)
+    images[256].save(OUT_DIR / "liltmd.png", format="PNG", optimize=True)
     return images
 
 
@@ -549,7 +318,7 @@ def verify_outputs() -> list[str]:
     errors: list[str] = []
 
     for size in SIZES:
-        path = OUT_DIR / f"seemd-{size}.png"
+        path = OUT_DIR / f"liltmd-{size}.png"
         if not path.is_file():
             errors.append(f"missing {path.name}")
             continue
@@ -564,41 +333,41 @@ def verify_outputs() -> list[str]:
             verify_png_shape(image, path.name, errors)
             report.append(f"  {path.name:<16} {image.size[0]:>4}x{image.size[1]:<4} {image.mode} {path.stat().st_size:>7} bytes")
 
-    ico_path = OUT_DIR / "seemd.ico"
+    ico_path = OUT_DIR / "liltmd.ico"
     if not ico_path.is_file():
-        errors.append("missing seemd.ico")
+        errors.append("missing liltmd.ico")
     else:
         with Image.open(ico_path) as ico:
             sizes = sorted(ico.ico.sizes())
             expected = [(size, size) for size in ICO_SIZES]
             if sizes != expected:
-                errors.append(f"seemd.ico: expected frames {expected}, got {sizes}")
+                errors.append(f"liltmd.ico: expected frames {expected}, got {sizes}")
             for size in ICO_SIZES:
                 ico.size = (size, size)
                 ico.load()
                 if ico.size != (size, size):
-                    errors.append(f"seemd.ico: frame {size} failed to load")
+                    errors.append(f"liltmd.ico: frame {size} failed to load")
                     continue
                 frame = ico.convert("RGBA")
-                with Image.open(OUT_DIR / f"seemd-{size}.png") as png_file:
+                with Image.open(OUT_DIR / f"liltmd-{size}.png") as png_file:
                     reference = png_file.convert("RGBA")
                 if frame.size != reference.size or frame.tobytes() != reference.tobytes():
-                    errors.append(f"seemd.ico: frame {size} pixels differ from seemd-{size}.png")
-            report.append(f"  seemd.ico        frames={sizes} {ico_path.stat().st_size} bytes")
+                    errors.append(f"liltmd.ico: frame {size} pixels differ from liltmd-{size}.png")
+            report.append(f"  liltmd.ico        frames={sizes} {ico_path.stat().st_size} bytes")
 
-    icns_path = OUT_DIR / "seemd.icns"
+    icns_path = OUT_DIR / "liltmd.icns"
     if not icns_path.is_file():
-        errors.append("missing seemd.icns")
+        errors.append("missing liltmd.icns")
     else:
         try:
             chunks = parse_icns(icns_path)
             types = [chunk[0] for chunk in chunks]
             for required in ("ic07", "ic08", "ic09", "ic10", "ic11", "ic12", "ic13", "ic14"):
                 if required not in types:
-                    errors.append(f"seemd.icns: missing {required} chunk")
+                    errors.append(f"liltmd.icns: missing {required} chunk")
             for chunk_type, _, is_png, payload in chunks:
                 if not is_png:
-                    errors.append(f"seemd.icns: {chunk_type} payload is not PNG")
+                    errors.append(f"liltmd.icns: {chunk_type} payload is not PNG")
             expected_sizes = dict(ICNS_CHUNKS)
             for chunk_type, _, is_png, payload in chunks:
                 if not is_png:
@@ -610,32 +379,32 @@ def verify_outputs() -> list[str]:
                     wanted = expected_sizes.get(chunk_type)
                     if wanted is not None and chunk_image.size != (wanted, wanted):
                         errors.append(
-                            f"seemd.icns: {chunk_type} expected {wanted}x{wanted}, got {chunk_image.size}"
+                            f"liltmd.icns: {chunk_type} expected {wanted}x{wanted}, got {chunk_image.size}"
                         )
                     if chunk_image.mode != "RGBA":
                         errors.append(
-                            f"seemd.icns: {chunk_type} expected RGBA, got {chunk_image.mode}"
+                            f"liltmd.icns: {chunk_type} expected RGBA, got {chunk_image.mode}"
                         )
-            report.append(f"  seemd.icns       chunks={','.join(types)} {icns_path.stat().st_size} bytes")
+            report.append(f"  liltmd.icns       chunks={','.join(types)} {icns_path.stat().st_size} bytes")
         except ValueError as exc:
-            errors.append(f"seemd.icns: {exc}")
+            errors.append(f"liltmd.icns: {exc}")
         try:
             with Image.open(icns_path) as icns:
                 icns.load()
-                report.append(f"  seemd.icns (Pillow open) {icns.size[0]}x{icns.size[1]} {icns.mode}")
+                report.append(f"  liltmd.icns (Pillow open) {icns.size[0]}x{icns.size[1]} {icns.mode}")
         except Exception as exc:  # pragma: no cover - diagnostic path
-            errors.append(f"seemd.icns: Pillow could not open it: {exc}")
+            errors.append(f"liltmd.icns: Pillow could not open it: {exc}")
 
-    px256 = OUT_DIR / "seemd.png"
+    px256 = OUT_DIR / "liltmd.png"
     if not px256.is_file():
-        errors.append("missing seemd.png")
+        errors.append("missing liltmd.png")
     else:
         with Image.open(px256) as image:
             image.load()
             if image.size != (256, 256):
-                errors.append(f"seemd.png: expected 256x256, got {image.size}")
-            verify_png_shape(image, "seemd.png", errors)
-            report.append(f"  seemd.png        {image.size[0]:>4}x{image.size[1]:<4} {image.mode} {px256.stat().st_size:>7} bytes")
+                errors.append(f"liltmd.png: expected 256x256, got {image.size}")
+            verify_png_shape(image, "liltmd.png", errors)
+            report.append(f"  liltmd.png        {image.size[0]:>4}x{image.size[1]:<4} {image.mode} {px256.stat().st_size:>7} bytes")
 
     if errors:
         raise SystemExit("Icon verification failed:\n  " + "\n  ".join(errors))
@@ -646,7 +415,7 @@ def main() -> int:
     master = render_master()
     write_outputs(master)
     report = verify_outputs()
-    print(f"Generated Seemd icons in {OUT_DIR}")
+    print(f"Generated LiltMD icons in {OUT_DIR}")
     print("\n".join(report))
     return 0
 

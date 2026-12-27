@@ -14,7 +14,7 @@ import sys
 
 
 def build_sections() -> str:
-    parts = ["---\ntitle: Large Benchmark Document\nauthor: Seemd\n---\n\n# Large document\n\n"]
+    parts = ["---\ntitle: Large Benchmark Document\nauthor: Bench\n---\n\n# Large document\n\n"]
     for i in range(1, 501):
         parts.append(f"## Section {i}\n\n")
         para = (

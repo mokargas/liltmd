@@ -1,6 +1,6 @@
 ﻿[workspace]
 resolver = "2"
-members = ["crates/seemd-core", "crates/seemd-render", "crates/seemd-app"]
+members = ["crates/liltmd-core", "crates/liltmd-render", "crates/liltmd-app"]
 
 [workspace.package]
 version = "0.1.0"

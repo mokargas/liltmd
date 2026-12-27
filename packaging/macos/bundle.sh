@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
-# Bundle Seemd as a macOS .app, a distributable zip and a drag-to-Applications
+# Bundle LiltMD as a macOS .app, a distributable zip and a drag-to-Applications
 # disk image (.dmg).
 #
 # Usage (from the repository root):
-#   bash packaging/macos/bundle.sh            # uses target/release/seemd if present, else builds it
+#   bash packaging/macos/bundle.sh            # uses target/release/liltmd if present, else builds it
 #   bash packaging/macos/bundle.sh --rebuild  # forces a fresh release build
 #   bash packaging/macos/bundle.sh --no-dmg   # skip the .dmg (hdiutil not available / CI without it)
 #
 # Environment:
-#   SEEMD_VERSION           version string (default 0.1.0)
+#   LILTMD_VERSION           version string (default 0.1.0)
 #   CODESIGN_IDENTITY       "Developer ID Application: ..." for a real signature;
 #                           default is an ad-hoc signature (-) so the app runs locally.
 #                           For distribution, also notarize with:
 #                           xcrun notarytool submit <dmg> --keychain-profile <profile> --wait
 #
 # Outputs:
-#   dist/Seemd.app
-#   dist/seemd-0.1.0-macos-<arch>.zip
-#   dist/seemd-0.1.0-macos-<arch>.dmg          (when hdiutil is available)
+#   dist/LiltMD.app
+#   dist/liltmd-0.1.0-macos-<arch>.zip
+#   dist/liltmd-0.1.0-macos-<arch>.dmg          (when hdiutil is available)
 set -euo pipefail
 
-VERSION="${SEEMD_VERSION:-0.1.0}"
-APP_NAME="Seemd"
-BIN_NAME="seemd"
-BUNDLE_ID="dev.seemd.Seemd"
+VERSION="${LILTMD_VERSION:-0.1.0}"
+APP_NAME="LiltMD"
+BIN_NAME="liltmd"
+BUNDLE_ID="dev.liltmd.LiltMD"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -54,16 +54,16 @@ fi
 
 if [[ ! -f "${BIN_PATH}" ]]; then
   echo "==> Building ${BIN_NAME} (release)..."
-  cargo build --release -p seemd-app
+  cargo build --release -p liltmd-app
 fi
 
 if [[ ! -f "${BIN_PATH}" ]]; then
   echo "error: release binary not found at '${BIN_PATH}'." >&2
-  echo "       Build it with: cargo build --release -p seemd-app" >&2
+  echo "       Build it with: cargo build --release -p liltmd-app" >&2
   exit 1
 fi
 
-for required in "packaging/macos/Info.plist" "assets/icons/seemd.icns"; do
+for required in "packaging/macos/Info.plist" "assets/icons/liltmd.icns"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file '${required}' is missing." >&2
     exit 1
@@ -92,10 +92,10 @@ mkdir -p "${CONTENTS_DIR}/MacOS" "${APP_RESOURCES}"
 cp "${BIN_PATH}" "${CONTENTS_DIR}/MacOS/${BIN_NAME}"
 chmod +x "${CONTENTS_DIR}/MacOS/${BIN_NAME}"
 cp "packaging/macos/Info.plist" "${CONTENTS_DIR}/Info.plist"
-cp "assets/icons/seemd.icns" "${APP_RESOURCES}/seemd.icns"
+cp "assets/icons/liltmd.icns" "${APP_RESOURCES}/liltmd.icns"
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
-# Keep the version in Info.plist in sync with SEEMD_VERSION.
+# Keep the version in Info.plist in sync with LILTMD_VERSION.
 if [[ -x /usr/libexec/PlistBuddy ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${CONTENTS_DIR}/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "${CONTENTS_DIR}/Info.plist"

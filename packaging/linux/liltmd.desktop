@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LiltMD
+GenericName=Markdown Editor
+Comment=Native, GPU-accelerated Markdown editor and viewer
+Exec=liltmd %F
+TryExec=liltmd
+Icon=liltmd
+Terminal=false
+Categories=Office;TextEditor;Utility;Development;
+MimeType=text/markdown;text/x-markdown;
+Keywords=markdown;editor;text;notes;preview;writing;
+StartupNotify=true
+StartupWMClass=dev.liltmd.LiltMD

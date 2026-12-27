@@ -1,24 +1,24 @@
-# Seemd Architecture
+# LiltMD Architecture
 
-This document describes how Seemd is put together: the crates, the document model and edit protocol, how views stay in sync, how rendering works, and how persistence, recovery and background work are handled.
+This document describes how LiltMD is put together: the crates, the document model and edit protocol, how views stay in sync, how rendering works, and how persistence, recovery and background work are handled.
 
 ## 1. Crate overview
 
 ```
-seemd-app  (binary `seemd`, eframe + wgpu)
- ├── seemd-core    (pure Rust engine, no UI dependencies)
- └── seemd-render  (egui painter renderers for math and Mermaid)
+liltmd-app  (binary `liltmd`, eframe + wgpu)
+ ├── liltmd-core    (pure Rust engine, no UI dependencies)
+ └── liltmd-render  (egui painter renderers for math and Mermaid)
 ```
 
 | Crate | Depends on | Purpose |
 | --- | --- | --- |
-| `seemd-core` | `ropey`, `comrak`, `pulldown-cmark`, `syntect`, `regex`, `serde`, `serde_json`, `thiserror`, `dirs` | Authoritative document buffer, transactions, undo/redo, Markdown block model, inline spans, targeted edit operations, search/replace, highlighting, atomic file IO, crash-recovery store, document statistics. |
-| `seemd-render` | `egui` only | Native LaTeX math typesetter (`math.rs`) and Mermaid diagram layout/painter (`mermaid.rs`). |
-| `seemd-app` | `eframe`, `egui_dock`, `egui-phosphor`, `egui_extras`, `rfd`, `image`, `syntect`, `serde`, `dirs`, `crossbeam-channel`, `log`, `env_logger`, plus the two crates above | Window, design system, docking workspace, document tabs, the Source / Visual / Preview views, outline, find, settings, automation/benchmark CLI. |
+| `liltmd-core` | `ropey`, `comrak`, `pulldown-cmark`, `syntect`, `regex`, `serde`, `serde_json`, `thiserror`, `dirs` | Authoritative document buffer, transactions, undo/redo, Markdown block model, inline spans, targeted edit operations, search/replace, highlighting, atomic file IO, crash-recovery store, document statistics. |
+| `liltmd-render` | `egui` only | Native LaTeX math typesetter (`math.rs`) and Mermaid diagram layout/painter (`mermaid.rs`). |
+| `liltmd-app` | `eframe`, `egui_dock`, `egui-phosphor`, `egui_extras`, `rfd`, `image`, `syntect`, `serde`, `dirs`, `crossbeam-channel`, `log`, `env_logger`, plus the two crates above | Window, design system, docking workspace, document tabs, the Source / Visual / Preview views, outline, find, settings, automation/benchmark CLI. |
 
-The engine is deliberately independent of egui so it can be tested headlessly (`cargo test -p seemd-core` runs in well under a second) and reused by other front ends.
+The engine is deliberately independent of egui so it can be tested headlessly (`cargo test -p liltmd-core` runs in well under a second) and reused by other front ends.
 
-## 2. The document model and edit protocol (`seemd-core`)
+## 2. The document model and edit protocol (`liltmd-core`)
 
 ### 2.1 `Document`: the single source of truth
 
@@ -97,11 +97,11 @@ All functions are pure (`(text, parsed) -> Option<Transaction>`) and preserve un
 
 `syntect` grammars are loaded once (`SyntaxSet::load_defaults_newlines`). `highlight_code(code, lang)` resolves aliases (`rs`, `ts`, `py`, …), parses line by line with a persistent `ParseState`, applies scope ops to a `ScopeStack`, and maps the innermost meaningful scope onto a palette-agnostic `TokenKind` (`Comment`, `String`, `Keyword`, `Number`, `Function`, `Type`, `Constant`, `Variable`, `Operator`, `Punctuation`, `Tag`, `Attribute`, `Heading`, `Plain`). Punctuation-only scopes defer to the enclosing construct so string quotes stay string-coloured and comment markers stay comment-coloured. Unknown languages fall back to plain text. Every line's spans reconstruct the original line.
 
-## 3. Application architecture (`seemd-app`)
+## 3. Application architecture (`liltmd-app`)
 
 ### 3.1 State
 
-`SeemdApp` (`app.rs`) owns:
+`LiltMdApp` (`app.rs`) owns:
 
 - `paths: AppPaths`, `cfg: Config`, `theme: Theme`, `custom_themes: Vec<ThemeSpec>`, `theme_load_errors`;
 - `docs: Vec<OpenDoc>`, `active: usize`;
@@ -120,13 +120,13 @@ A `ParseService` worker thread receives `(doc_id, revision, text)` requests on a
 `eframe::App::ui` performs, in order:
 
 1. theme resolution (`match cfg.theme { System => ctx.system_theme(), … }`) and global style application on change;
-2. `poll_background`: apply parse results, request parses for pending revisions, poll external file changes (~1 Hz), write recovery snapshots for dirty documents (~1.2 s debounce), flush debounced config save (~0.8 s);
+2. `poll_background`: apply parse results, request parses for pending revisions, poll external file changes (~1 Hz), queue recovery snapshots for changed dirty documents (at most once per 1.2 s per document), flush debounced config save (~0.8 s);
 3. automation setup (demo content/state on frame 0) and scripted input injection;
 4. keyboard shortcuts (suppressed while a modal or the recovery prompt is open);
 5. file drag-and-drop (`InputState::raw.dropped_files`);
 6. close-request handling (cancel close and show “Save changes before quitting?” when dirty);
 7. panels: in normal mode: top tab bar (42 px), toolbar (36 px, top or bottom), bottom status bar (26 px), left sidebar (resizable, outline/find), central `egui_dock` area; in focus mode a single full-window pane with a floating “Distraction-free · Esc” hint;
-8. overlays: Settings, Shortcuts, About windows; modals (confirm close, confirm quit, save preset, delete/rename preset, recovery prompt); toasts;
+8. overlays: Settings, Shortcuts and About windows, then `app_ui/modals.rs` for document confirmations, save failures, preset forms and recovery, then toasts;
 9. automation capture/benchmark/exit logic and frame-time recording.
 
 Panels are ordered so the tab bar sits above the toolbar and the status bar reserves its space before the dock area fills the rest.
@@ -144,7 +144,7 @@ Panels are ordered so the tab bar sits above the toolbar and the status bar rese
 | Writing | Visual | same |
 | Reading | Preview | sidebar hidden |
 
-Custom presets store serialized `DockState` values in `Config::custom_presets`. The last layout is persisted in `Config::last_layout`; on startup it is restored if it deserializes to a non-empty dock. Pane titles are the `TabViewer::title`; body rendering goes through `SeemdApp::show_pane`. Panes can be dragged to re-dock, split, tabbed, closed (the X on each tab), or detached into a floating window (egui_dock's window surfaces), and resized via separators (1 px subtle line that turns accent on hover/drag). Adding a pane uses `open_pane` (focus if already open, otherwise push to focused leaf); the app menu toggles each pane.
+Custom presets store serialized `DockState` values in `Config::custom_presets`. The last layout is persisted in `Config::last_layout`; on startup it is restored if it deserializes to a non-empty dock. Pane titles are the `TabViewer::title`; body rendering goes through `LiltMdApp::show_pane`. Panes can be dragged to re-dock, split, tabbed, closed (the X on each tab), or detached into a floating window (egui_dock's window surfaces), and resized via separators (1 px subtle line that turns accent on hover/drag). Adding a pane uses `open_pane` (focus if already open, otherwise push to focused leaf); the app menu toggles each pane.
 
 `dock_style(theme)` derives every colour from the palette: editor-coloured tab bar, 32 px tabs with an accent underline on the active tab, subtle separators, accent overlay highlights.
 
@@ -183,7 +183,7 @@ A floating toolbar appears above the selection (flipping below when near the top
 
 Code blocks (non-Mermaid) and math blocks open a `CodeEdit` card: a bordered editor with a header showing the language (“RUST”, “MATH · LaTeX”, “TEXT”) and “Esc to finish”, syntax-highlighted through the same highlighter, committing content changes via `Transaction::minimal_diff` offset to the content range. Plain click on a code card in read mode opens it; mermaid blocks render their diagram.
 
-**Tables** (`table_ui.rs`) are rendered with a measured grid: column widths come from cell content (with a minimum for editing) and are distributed to fill the column width. Clicking a cell sets `TableUiState::active_cell`, loads its raw text into a buffer and focuses an in-cell `TextEdit`; Tab/Enter moves to the next cell, Escape or clicking outside closes. Buffer edits commit as `table_set_cell`. While a cell is active, a contextual toolbar above the table offers insert row above/below, delete row, insert column left/right, delete column and left/center/right alignment, each producing the corresponding `seemd_core::edit` transaction. Only one table is “live” at a time; other tables use scratch state so a click can activate them. Task checkboxes in read mode toggle via `set_task_state`; clicking a task checkbox does not open the inline editor.
+**Tables** (`table_ui.rs`) are rendered with a measured grid: column widths come from cell content (with a minimum for editing) and are distributed to fill the column width. Clicking a cell sets `TableUiState::active_cell`, loads its raw text into a buffer and focuses an in-cell `TextEdit`; Tab/Enter moves to the next cell, Escape or clicking outside closes. Buffer edits commit as `table_set_cell`. While a cell is active, a contextual toolbar above the table offers insert row above/below, delete row, insert column left/right, delete column and left/center/right alignment, each producing the corresponding `liltmd_core::edit` transaction. Only one table is “live” at a time; other tables use scratch state so a click can activate them. Task checkboxes in read mode toggle via `set_task_state`; clicking a task checkbox does not open the inline editor.
 
 **Slash menu**: a single `/` at line start opens a filtered list (label prefix/substring/keyword matching) anchored at the caret. Arrow keys move the selection, Enter or click executes, Escape closes. The list covers Text, Headings 1–4, Bullet/Numbered/Task lists, Quote, Code block, Table, Math block, Mermaid diagram, Divider, Image, Link and Footnote. Executing removes the `/query` text from the editing block first and then applies a block conversion to that block or inserts a snippet block at the end of the document (moving the synchronized scroll there).
 
@@ -210,7 +210,7 @@ A single engine used by Visual and Preview:
 - `InlineBase { kind, size, color, bold, italic, line_height }` with constructors `body(theme, typo, quote)` and `heading(theme, typo, level)` derived from `TypographySettings` (serif/sans body, heading scale 1.95×/1.55×/1.28×/1.12×/1.0×/0.92×, density-dependent line height).
 - `inline_job(text, content, theme, typo, base, wrap_width, hide_markers)` builds a `LayoutJob` from the block content using `inline::parse_inlines`: strong → bold face, emphasis → italic face, both → bold-italic face, strikethrough → strike + secondary colour, code → monospace medium + string colour + code background, links → accent + underline, images → accent italic, inline math → Unicode-substituted italic, footnote refs → small accent superscript. Delimiters are dimmed when markers are visible and hidden (removed from output) when `hide_markers` is true. The first richest face per role comes from the bundled Spectral/Fira Sans bold/italic/bold-italic families (monospace has regular/bold/italic).
 - `latex_to_unicode` maps common LaTeX tokens, `^`/`_` groups to Unicode superscripts/subscripts for inline math in the flow of text; block math uses the full painter renderer.
-- `render_block` handles paragraphs, headings, code cards (syntax-highlighted `LayoutJob`, language label, copy button in preview), Mermaid cards (via `seemd-render`), math cards (via `seemd-render`, centered), blockquotes (accent-tinted left bar, secondary text colour, recursive children with reduced width), lists (bullets with accent dots, ordered numbers, task checkboxes painted and togglable in Visual, recursive children), tables (natural column widths fitted to the column, header fill with rounded top corners, per-column alignment, horizontal hairlines, outer border), thematic breaks, raw HTML/unknown cards (labelled, never dropped), footnote definitions, and YAML front matter (a subtle card with monospace keys and values; format label YAML/TOML).
+- `render_block` handles paragraphs, headings, code cards (syntax-highlighted `LayoutJob`, language label, copy button in preview), Mermaid cards (via `liltmd-render`), math cards (via `liltmd-render`, centered), blockquotes (accent-tinted left bar, secondary text colour, recursive children with reduced width), lists (bullets with accent dots, ordered numbers, task checkboxes painted and togglable in Visual, recursive children), tables (natural column widths fitted to the column, header fill with rounded top corners, per-column alignment, horizontal hairlines, outer border), thematic breaks, raw HTML/unknown cards (labelled, never dropped), footnote definitions, and YAML front matter (a subtle card with monospace keys and values; format label YAML/TOML).
 - `LeafEditor` is the injectable hook for the Visual view's inline editor; `render_block_with` substitutes it for the matching leaf.
 - `estimate_block_height` and `block_gap` provide virtualization estimates and consistent vertical rhythm.
 
@@ -221,18 +221,20 @@ Menu/toolbar/shortcut commands resolve the active block (visual editor block if 
 ### 3.8 File lifecycle, external changes and recovery (`doc.rs`, `files.rs`)
 
 - **Loading:** `files::load_file` reads bytes, strips a UTF-8 BOM (remembered on the document), rejects UTF-16/binary/invalid UTF-8 with a descriptive error, and records a `DiskStamp { len, mtime_ms, hash }`.
-- **Saving:** `files::atomic_save` writes `bom? + text` to a temp file in the destination directory (`.<name>.seemd-<pid>-<n>.tmp`), calls `sync_all`, preserves Unix permissions, renames over the destination, best-effort fsyncs the directory on Unix and returns the new stamp. A failed write removes the temp file. On success the document is marked clean at its current revision, the title/path/recent list are updated and the recovery snapshot is removed.
+- **Saving:** `files::atomic_save` writes `bom? + text` to a temp file in the destination directory (`.<name>.liltmd-<pid>-<n>.tmp`), calls `sync_all`, preserves Unix permissions, renames over the destination, best-effort fsyncs the directory on Unix and returns the new stamp. A failed write removes the temp file. On success the document is marked clean at its current revision, the title/path/recent list are updated and the recovery snapshot is removed.
 - **External changes:** every ~900 ms, for documents with a path, `check_external` compares metadata (len + mtime) and, if different, hashes the file. `OpenDoc::note_external_change` compares the hash to the in-memory text: identical → adopt stamp; otherwise clean documents get `ChangedOnDisk` (banner offering Reload/Dismiss), dirty documents get `Conflict` (Reload, discard mine / Save a copy… / Keep mine), missing files get `MissingOnDisk` (Save as… / Keep editing). Banners are rendered above the dock area.
-- **Crash recovery:** dirty documents are written to `<data>/recovery/<key>.json` (atomic write) ~1.2 s after the last change, where `key` is a hash of the normalized path for saved files or a session-unique id for untitled documents. On startup (non-automation runs) snapshots older than 14 days are pruned; snapshots whose disk file doesn't already contain the snapshot text are listed and shown in a modal with Restore / Discard / Discard all. Restored documents open as dirty with the text intact. Clean documents remove their snapshot on save/quit.
+- **Save failures:** `save_document` cancels queued writes for the current snapshot key. On success, `OpenDoc::save_to` removes that snapshot before the app assigns the destination key. On failure the tab stays dirty, its existing backup remains, and the next snapshot poll can queue another write. `Modal::SaveFailed` retains the document ID, path, error and `AfterSave` action. A successful retry or **Save as…** keeps the document open, closes the requested tab or resumes **Save all**. **Cancel** abandons the pending action.
+- **Crash recovery:** `SnapshotService` writes `<data>/recovery/<key>.json` atomically. Normal startup prunes snapshots older than 14 days and offers drafts that still need recovery. **Restore** opens a dirty tab with its original backup. **Decide later** dismisses the list without deleting files. Discarding one or all drafts requires confirmation. If deletion fails, the draft stays in the list.
+- **Snapshot ownership:** the default key identifies a normalized path or an untitled document ID. When that key already has a backup, `protect_existing_draft` assigns a separate key on new, open or save. This prevents a clean tab from deleting a deferred draft when it closes.
 - **Unsaved-change protection:** closing a dirty tab shows Save / Discard / Cancel (untitled documents prompt for a path); quitting with dirty documents shows Save all / Discard & quit / Cancel; the window close request is cancelled until resolved.
 
 ### 3.9 Settings and persistence (`config.rs`, `settings_ui.rs`)
 
 `Config` (serde with `#[serde(default)]` everywhere) stores theme mode, typography (doc size, reading width, density, serif body, source size/wrap/line numbers, visual markers), recent files (max 12, de-duplicated by normalized path), window size, active preset, custom presets (`name → DockState` JSON), last layout, toolbar/status/sidebar visibility, toolbar position (top/bottom) and group visibility, sidebar tab, restore-session flag and last directory. Config is saved atomically (temp + rename) debounced ~0.8 s after a change and on quit.
 
-Settings window (right-top anchored, 404 × 660 px, scrollable): Appearance (theme mode segmented control; interface scale stepper 80–130%; interface density Compact/Regular/Roomy; theme-set picker with light/dark swatches for the seven built-in sets and any custom themes; Reload theme files / Save current as theme file / Open themes folder; description of the custom JSON format), Typography & reading (body typeface Serif/Sans/Mono, document size, reading width, density), Source editor (size, wrap, line numbers), Visual (show markers), Workspace (toolbar, toolbar at bottom, status bar, sidebar, reduce motion, synchronized scrolling, six toolbar group switches, Reset typography, Reset workspace). Theme changes rebuild the theme via `reload_theme` (mode, family, custom files, UI scale, chrome density) and re-apply the global style.
+Settings, Keyboard shortcuts and About use `responsive_window` in `settings_ui.rs` to fit the viewport at the chosen interface scale and density. They share `widgets::dialog_frame` and `widgets::dialog_title` with the modal dialogs. Settings scrolls through Appearance, Typography & reading, Source editor, Visual and Workspace. `reload_theme` reapplies the global style when the mode, family, custom themes, scale or density changes.
 
-`themes.rs` stores theme families in `Config::theme_family` (`seemd`, `solarized`, …, or `custom:<name>`). A `ThemeSpec` of nine hex colours is expanded by `palette_from_spec` into all semantic tokens (tints via colour mixing, on-accent text from accent luminance, derived success/warning/danger, scrollbar alphas, shadows). Custom files in `<data dir>/themes/*.json` are read at startup and on demand; a custom theme applies its own `dark` flag when selected.
+`themes.rs` stores theme families in `Config::theme_family` (`liltmd`, `solarized`, …, or `custom:<name>`). A `ThemeSpec` of nine hex colours is expanded by `palette_from_spec` into all semantic tokens (tints via colour mixing, on-accent text from accent luminance, derived success/warning/danger, scrollbar alphas, shadows). Custom files in `<data dir>/themes/*.json` are read at startup and on demand; a custom theme applies its own `dark` flag when selected.
 
 ### 3.10 Automation and benchmarks (`automation.rs`, parts of `app_ui.rs`)
 
@@ -240,7 +242,7 @@ Flags: `--screenshot <path>`, `--theme`, `--preset`, `--open`, `--demo`, `--widt
 
 Automation runs construct `Config::default()` (never reading user config), set the theme/preset from flags, apply the demo state on frame 0, and skip recovery prompts. `--type` pushes an `egui::Event::Text` into the input queue at the start of a frame, so text travels through the focused editor exactly like typing. `--screenshot` waits `--frames` frames (default 12), calls `ctx.request_screenshot`, saves the PNG from the callback, and exits (with a hard exit fallback so headless runs can never hang). `--bench` performs 40 single-character edits at the end of the document (one per frame), measures the time from edit to the new revision being parsed (synchronously for small docs, via the worker for large docs), records per-frame UI time after each frame, reads process RSS (Windows `GetProcessMemoryInfo`, Linux `/proc/self/status`), prints `BENCH_REPORT {...}` JSON and optionally writes it to `--bench-out`.
 
-## 4. Native renderers (`seemd-render`)
+## 4. Native renderers (`liltmd-render`)
 
 ### 4.1 Math (`math.rs`)
 
@@ -255,7 +257,7 @@ Supports flowcharts (`flowchart`/`graph` with `TD|TB|LR|RL|BT`): node shapes (`[
 | Thread | Work |
 | --- | --- |
 | UI thread (winit event loop) | All rendering, input, document edits (small, synchronous splices), synchronous parse for documents ≤ 400 KB, autosave/config writes (debounced, small), periodic external stat calls. |
-| `seemd-parse` worker | Parsing + stats for documents > 400 KB; coalesces queued requests and drops stale revisions. |
+| `liltmd-parse` worker | Parsing + stats for documents > 400 KB; coalesces queued requests and drops stale revisions. |
 | wgpu/eframe | GPU submission on the same thread via wgpu; vsync-driven redraws, event-driven otherwise. |
 | rfd | Native dialogs (modal to the calling thread by design of the OS APIs). |
 
@@ -263,4 +265,4 @@ There is no shared mutable state between the worker and the UI: requests and res
 
 ## 6. Testing strategy
 
-See `docs/TESTING.md`. In summary: 104 tests in `seemd-core` (unit + 21 fidelity integration tests over 16 fixtures, including fuzz-style edit/undo invariants and large-document stress), 21 renderer tests, and 10 app logic tests; UI behaviour is validated with automation screenshots in both themes and with real scripted typing.
+See the [testing guide](TESTING.md) for current test commands and coverage. Headless tests exercise the engine, Markdown fixtures, renderers and UI interactions. Desktop captures check layout in both themes. Native dialogs and assistive technology need a separate manual pass.
