@@ -4,13 +4,6 @@
 
 ## [0.2.0] - 2026-12-27
 
-**Seemd is now LiltMD.** Look for the folded paper L and use `liltmd` on the command line.
-
-### Upgrading from Seemd
-
-- Save your work and close Seemd before opening LiltMD. Unless you already have a LiltMD profile, the app uses your existing settings, themes and recovery drafts in place.
-- On Windows, uninstall Seemd first if you want the LiltMD installer to associate Markdown files. The two apps install separately. You can also choose LiltMD under Settings > Apps > Default apps.
-
 ### Changed
 
 - The default light and dark themes now use soft sage green instead of orange. The app icon matches.
@@ -33,16 +26,14 @@
 
 ### Downloads
 
-Choose the installer or portable ZIP for Windows x64, the DMG or ZIP for macOS, or the Debian package or tarball for Linux x64. Windows may warn about the unsigned installer. Apple has not notarized the macOS app.
+Choose the installer or portable ZIP for Windows x64, the DMG or ZIP for macOS on Apple silicon, or the Debian package or tarball for Linux x64. Windows may warn about the unsigned installer. Apple has not notarized the macOS app.
 
 ## [0.1.0] - 2026-12-27
-
-Seemd's first public release is a native Markdown editor for Windows, macOS, and Linux.
 
 ### Editing
 
 - Switch between source, visual editing, and preview without losing your place. All three views share one document and undo history.
-- Edit tables, check off tasks, and reorder blocks without rewriting untouched Markdown. Seemd preserves line endings, front matter, and trailing spaces outside your edits.
+- Edit tables, check off tasks, and reorder blocks without changing line endings, front matter, or trailing spaces outside your edits.
 - Preview LaTeX math, Mermaid diagrams, and syntax-highlighted code alongside your text.
 - Arrange panes side by side or in separate windows. Choose from seven theme sets or load a custom JSON theme.
 - Recover unsaved edits after a crash and see when another program changes a file on disk.
@@ -50,7 +41,7 @@ Seemd's first public release is a native Markdown editor for Windows, macOS, and
 ### Downloads
 
 - Windows x64: run the installer or extract the portable ZIP.
-- macOS: open the DMG or extract the app from the ZIP.
+- macOS on Apple silicon: open the DMG or extract the app from the ZIP.
 - Linux x64: install the Debian package or extract the `.tar.gz` archive.
 
 Windows may warn about the unsigned installer. The macOS app is not notarized by Apple.

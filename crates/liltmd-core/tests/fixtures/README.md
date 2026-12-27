@@ -2,6 +2,7 @@
 
 Each `.md` file here is real Markdown exercised by `tests/fidelity.rs`.
 `toml_frontmatter.md` is the contrast case for `frontmatter.md`.
+`incremental_edits_match_full_parse_across_fixtures` inserts Unicode text, spaces, list markers and CRLF at line starts and EOF of every fixture and checks incremental parsing matches a full parse in both directions.
 
 | Fixture | What it covers / guards |
 | --- | --- |
@@ -19,5 +20,5 @@ Each `.md` file here is real Markdown exercised by `tests/fidelity.rs`.
 | `unicode.md` | CJK, ZWJ emoji, decomposed combining accents, RTL Arabic/Hebrew, Cyrillic, Greek, NBSP/thin/em/zero-width spaces. Guards UTF-8 byte offsets, char boundaries and inline span slices. |
 | `crlf.md` | Stored with actual CRLF (`\r\n`) line endings throughout, including lists, tables and fenced code. Guards CRLF block/range offsets and preservation of endings across edits. |
 | `edge_cases.md` | Blank and whitespace-only lines, trailing spaces, no final newline, thematic breaks, link reference definitions, deeply nested emphasis and a very long line. Guards parser edge cases and offset-0/EOF edits. |
-| `large_document.md` | Deterministic ~197 KB document with 221 headings, 220 lists, tables and rust code blocks. Guards performance and consistency on a realistic large file. |
+| `large_document.md` | Deterministic 197 KB document with 221 headings, 220 bullet lists, 220 three-column tables and 220 Rust code blocks. Guards outline ordering and table/code-block counts on a realistic large file; timed parse/undo stress uses a generated multi-megabyte document. |
 | `empty.md` | Zero-byte file. Guards empty-document parsing, chunk coverage and edits on an empty buffer. |

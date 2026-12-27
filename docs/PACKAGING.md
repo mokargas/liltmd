@@ -37,7 +37,7 @@ python -B -c "from scripts.make_icon import verify_outputs; print(*verify_output
 - **Extensions `.md`, `.markdown`, `.mdown`, `.mkd`**: default value → `LiltMD.Markdown`, `Content Type` → `text/markdown`, `OpenWithProgids\LiltMD.Markdown` entry.
 - **`Applications\liltmd.exe`**: `FriendlyAppName`, `ApplicationCompany`, `DefaultIcon`, `shell\open\command`, and `SupportedTypes` for the four extensions, so LiltMD appears in Explorer's "Open with" list even before any default is chosen.
 - **Default Apps registration**: `Software\LiltMD\Capabilities` (`ApplicationName`, `ApplicationDescription`, `ApplicationIcon`, `FileAssociations` for the four extensions) plus `Software\RegisteredApplications` value `LiltMD = SOFTWARE\LiltMD\Capabilities`, so LiltMD is listed under Settings → Apps → Default apps.
-- **Associations are an explicit task**, checked on first install. Setup hides this task if `Software\Seemd\AssociationBackup` exists in the target hive. Uninstall Seemd first to use the task.
+- **Associations are an explicit task**, checked on first install. Setup hides the task if `CanAssociate()` in [liltmd.iss](../packaging/windows/liltmd.iss) finds a legacy association backup in the target registry hive.
 
 **Registry root and uninstall safety**
 
@@ -57,14 +57,16 @@ pwsh packaging/windows/build-installer.ps1 -InstallInno # try winget/choco to in
 - Always builds the portable zip (exe, ico, README, LICENSE), then the installer if Inno Setup is available; missing Inno Setup is a warning, not a failure, so a CI job without it still produces a download.
 - Inno Setup 6 was installed on the build machine with Chocolatey (`choco install innosetup`) and the installer compiled successfully (`Successful compile`, output ~8.8 MB).
 
-### 2.3 Verified on Windows (this machine)
+### 2.3 Windows installer checks
+
+These results describe the earlier 0.1.0 build. The [0.2.0 release](https://github.com/mokargas/liltmd/releases/tag/v0.2.0) includes an installer and a portable ZIP. Producing those packages does not repeat the installation and registry checks below.
 
 | Check | Result |
 | --- | --- |
-| Compile `liltmd.iss` with Inno Setup 6 (ISCC) | Passes; `dist/liltmd-0.1.0-windows-x64-setup.exe` and portable zip produced |
+| Compile with Inno Setup 6 (ISCC) | Produced the installer and portable ZIP |
 | Per-user silent install (`/CURRENTUSER /VERYSILENT /TASKS=associate /DIR=<temp>`) | Exit 0; files installed; `.md` default, Content Type and `OpenWithProgids` set under `HKCU\Software\Classes`; `LiltMD.Markdown` with icon + open command; `Applications\liltmd.exe` with `FriendlyAppName=LiltMD` and SupportedTypes; `HKCU\Software\LiltMD\Capabilities` + `RegisteredApplications`; backup recorded |
 | All-users silent install (elevated, `/VERYSILENT /TASKS=associate /DIR=<temp>`) | Exit 0; all class, Applications, Capabilities and RegisteredApplications entries under `HKLM`; `HKCU\Software\Classes\.md` left untouched; backup under `HKLM\Software\LiltMD\AssociationBackup` |
-| Installed binary runs on a `.md` file and reports version | `liltmd.exe --version` → `liltmd 0.1.0`; launching the installed exe with a `.md` path keeps running; `shell\open\command` resolves to `"<dir>\liltmd.exe" "%1"` |
+| Installed binary runs on a `.md` file and reports version | `--version` reported 0.1.0. The installed executable stayed open with a `.md` path. The registered open command quoted both the executable path and `"%1"`. |
 | Uninstall (both modes) | Exit 0; ProgID, Applications, Capabilities, RegisteredApplications value and backup keys removed; empty extension keys removed; `.md` default restored to its pre-install value (`Markdown` on this machine); temp install directory removed |
 | Association task omitted / uninstall | Registry entries for associations are only written with the task; uninstall removes what was written |
 | Installer compiled resource strings | `EditFlags` stored as `REG_DWORD` 65536 (first attempt stored the literal string `dword:00010000`; fixed) |
@@ -77,7 +79,7 @@ Not automated here: Explorer actually painting the file icon / showing the "Open
 
 - Builds `dist/LiltMD.app` with `Contents/MacOS/liltmd`, `Contents/Info.plist`, `Resources/liltmd.icns`, `LICENSE`, `README.md`, `PkgInfo`.
 - `Info.plist`: bundle id `dev.liltmd.LiltMD`, version synced to `LILTMD_VERSION`, minimum macOS 11, high-resolution capable, `CFBundleDocumentTypes` for role Editor handling `net.daringfireball.markdown` (extensions `md`, `markdown`, `mdown`, `mkd`; MIME `text/markdown`, `text/x-markdown`; `LSHandlerRank=Default`), and an imported UTI declaration for `net.daringfireball.markdown` conforming to `public.plain-text`. The earlier draft also listed `public.plain-text` in `LSItemContentTypes`, which would have offered LiltMD for every plain-text file; it was removed.
-- Signs with `CODESIGN_IDENTITY` (hardened runtime) when set; otherwise ad-hoc (`codesign --force --deep --sign -`) if `codesign` exists, falling back to unsigned if signing fails. For public distribution, set a Developer ID, sign, then notarize the DMG (`xcrun notarytool submit … --wait` and `xcrun stapler staple`).
+- Signs with `CODESIGN_IDENTITY` (default `-` for ad-hoc) using `codesign --force --deep --options runtime --sign <id>` when `codesign` exists; if that fails it retries ad-hoc without hardened runtime, and continues unsigned if signing still fails. For public distribution, set a Developer ID, sign, then notarize the DMG (`xcrun notarytool submit … --wait` and `xcrun stapler staple`).
 - Produces `dist/liltmd-<ver>-macos-<arch>.zip` (`ditto --keepParent`, or `zip`) and `dist/liltmd-<ver>-macos-<arch>.dmg` (`hdiutil create -format UDZO` with a drag-to-Applications layout: `LiltMD.app` plus an `Applications` symlink). `--no-dmg` or a missing `hdiutil` skips the DMG with a message.
 
 Verified here: `bash -n` syntax check and a run in Git Bash against the release binary with shimmed `ditto`/`codesign`/`hdiutil`/`plutil` exercise the bundle layout, plist version substitution, zip and DMG branches. Not executed on macOS in this environment (no `hdiutil`, `PlistBuddy`, `codesign`); CI `macos-latest` runs the real tools. Gatekeeper on other machines will require a Developer ID-signed and notarized build for double-click launch without the right-click → Open step.
@@ -96,11 +98,11 @@ Verified here: `bash -n`, a run in Git Bash producing the tarball and staging tr
 
 ## 5. CI
 
-`.github/workflows/ci.yml` → `package` matrix after `check` (fmt, clippy `-D warnings`, tests):
+`.github/workflows/ci.yml` → `build` matrix (job name `Package (<os>)`) after `check` (copy check, release tag check, fmt, clippy `-D warnings`, tests):
 
-- `windows-latest`: installs Inno Setup via Chocolatey (`continue-on-error`), builds the release binary, runs `build-installer.ps1 -InstallInno` (the switch only installs Inno Setup when the compiler is still missing), uploads `dist/*` → `liltmd-windows`.
-- `macos-latest`: runs `packaging/macos/bundle.sh`, uploads `LiltMD.app` zip and DMG → `liltmd-macos`.
-- `ubuntu-22.04`: installs the eframe/wgpu build dependencies, runs `packaging/linux/package.sh`, uploads tarball and `.deb` → `liltmd-linux`.
+- `windows-latest`: installs Inno Setup via Chocolatey (`continue-on-error`), builds the release binary, runs `build-installer.ps1 -InstallInno` (the switch only installs Inno Setup when the compiler is still missing), uploads the zip and installer from `dist/` → `liltmd-windows`.
+- `macos-latest`: runs `packaging/macos/bundle.sh`, uploads the app zip and DMG → `liltmd-macos`.
+- `ubuntu-22.04`: installs the eframe/wgpu build dependencies, runs `packaging/linux/package.sh`, uploads the tarball, `.deb` and any AppImage from `dist/` → `liltmd-linux`.
 
 The `licenses` job generates a transitive licence table from `cargo metadata --locked` and uploads it as an artifact.
 
@@ -108,16 +110,16 @@ The `licenses` job generates a transitive licence table from `cargo metadata --l
 
 ```bash
 # Windows (PowerShell, on Windows)
-cargo build --release -p liltmd-app
+cargo build --release --locked -p liltmd-app
 pwsh packaging/windows/build-installer.ps1 -InstallInno
 
 # macOS
-cargo build --release -p liltmd-app
+cargo build --release --locked -p liltmd-app
 LILTMD_VERSION=0.2.0 bash packaging/macos/bundle.sh
 # optional: CODESIGN_IDENTITY="Developer ID Application: …" for a real signature
 
 # Linux
-cargo build --release -p liltmd-app
+cargo build --release --locked -p liltmd-app
 bash packaging/linux/package.sh
 ```
 
@@ -126,8 +128,8 @@ CI passes the Cargo version to Windows with `-Version` and to macOS and Linux wi
 ## 7. Publish a GitHub release
 
 1. Set `workspace.package.version` in `Cargo.toml` and run `cargo check --workspace` to refresh `Cargo.lock`. Update the Linux AppStream release entry.
-2. Move the notes from `[Unreleased]` into a new section in [CHANGELOG.md](../CHANGELOG.md), for example `## [0.1.1] - 2027-01-05`. Use `###` for subsections.
-3. Preview the release with `python scripts/release_notes.py 0.1.1`. Commit the changes, push `main`, and check that CI passes.
-4. Tag the tested commit with `git tag -a v0.1.1 -m "LiltMD v0.1.1"` and run `git push origin v0.1.1`. Replace `0.1.1` with the actual version throughout.
+2. Move the notes from `[Unreleased]` into a new section in [CHANGELOG.md](../CHANGELOG.md), for example `## [0.2.1] - 2027-01-05`. Use `###` for subsections.
+3. Preview the release with `python scripts/release_notes.py 0.2.1`. Commit the changes, push `main`, and check that CI passes.
+4. Tag the tested commit with `git tag -a v0.2.1 -m "LiltMD v0.2.1"` and run `git push origin v0.2.1`. Replace `0.2.1` with the actual version throughout.
 
 Only a matching `vX.Y.Z` tag publishes a release. CI checks the notes, runs tests, and builds all three platforms. It publishes the six required downloads and `SHA256SUMS` after the uploads finish. Rerunning the job can resume an interrupted draft but leaves a published release unchanged.

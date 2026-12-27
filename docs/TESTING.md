@@ -7,15 +7,15 @@ The Cargo suite runs headless. It checks the Markdown engine, renderers, and app
 ```bash
 cargo test --workspace --locked                 # all crates and fixtures
 cargo test --workspace --locked -- --list       # current tests and counts by target
-cargo test -p liltmd-core --lib                  # engine unit tests
-cargo test -p liltmd-core --test fidelity        # Markdown fixtures
-cargo test -p liltmd-render                      # math + Mermaid renderers
-cargo test -p liltmd-app                         # app logic and headless UI
+cargo test --locked -p liltmd-core --lib          # engine unit tests
+cargo test --locked -p liltmd-core --test fidelity # Markdown fixtures
+cargo test --locked -p liltmd-render              # math + Mermaid renderers
+cargo test --locked -p liltmd-app                 # app logic and headless UI
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Environment: Rust 1.89+ (measured on 1.100), no external services, no GPU required for tests.
+Use [stable Rust and the native build dependencies](DEPENDENCIES.md#reproducible-builds). The automated tests need no GPU or external services.
 
 ## 2. Engine tests (`liltmd-core`)
 
@@ -23,14 +23,14 @@ Environment: Rust 1.89+ (measured on 1.100), no external services, no GPU requir
 
 | Module | What is covered |
 | --- | --- |
-| `document.rs` (12) | Byte-exact splice preservation (CRLF, trailing spaces, task syntax); multi-edit transactions; undo/redo round trips; new edit clears redo; atomicity on error; rejection of overlapping edits and non-character-boundary offsets (with multi-byte UTF-8); Unicode byte offsets; typing coalescing into one undo step; backspace coalescing; merge-window expiry; `changes_since` incremental replay; line helpers on CRLF. |
+| `document.rs` (14) | Byte-exact splice preservation (CRLF, trailing spaces, task syntax); multi-edit transactions; undo/redo round trips; new edit clears redo; atomicity on error; rejection of overlapping edits and non-character-boundary offsets (with multi-byte UTF-8); Unicode byte offsets; typing coalescing into one undo step; backspace coalescing; merge-window expiry; `changes_since` incremental replay; line helpers on CRLF; isolated text snapshots and `inverse_for` matching the history helper. |
 | `transaction.rs` (4) | `minimal_diff` on insert/delete/identical and UTF-8 boundaries; inverse round trip; multi-edit `apply_to_string`. |
-| `markdown.rs` (24) | Block types, Unicode and CRLF byte ranges, nested lists, table cells and alignment, quoted front matter, footnotes, outline anchors, and incremental parsing. |
+| `markdown.rs` (24) | Block types including thematic breaks and HTML, Unicode and CRLF byte ranges, nested lists, table cells and alignment, quoted front matter, footnotes, math, outline anchors, and incremental/fenced-code fast-path and fallback parsing. |
 | `inline.rs` (5) | Inline span ranges and kinds (bold/italic/code/link/math/strike/footnote); `plain_text`; `toggle_inline_marker` wrap/unwrap/selection-includes-markers and whitespace preservation. |
-| `edit.rs` (30) | Heading and block conversions, paragraph splits, list continuation and exit, block moves, task toggles, code edits, table operations, links, images, and inline formatting. |
+| `edit.rs` (25) | Paragraph/list/quote conversions, block delete/duplicate/move, structural Enter (paragraph splits, list continuation and exit, task items, CRLF, UTF-8 selections, one-step undo), code language/content, table cell/row/column operations (CRLF, escaping, pipe-less and ragged rows, snippets), and link/image insertion. |
 | `search.rs` (9) | Case-insensitive default and case-sensitive mode, whole-word, regex captures and `$n` expansion, literal replace-all, Unicode offsets, invalid regex error, empty pattern, next/prev wrap-around, zero-width matches skipped. |
-| `files.rs` (8) | Atomic saves, BOM preservation, invalid input, external changes, recovery snapshots, and corrupt snapshot handling. |
-| `highlight.rs` (5) | Rust keywords/strings/comments/numbers with line reconstruction, unknown language plain text, aliases and display names, empty and multi-line constructs without panic, Python. |
+| `files.rs` (4) | Invalid UTF-8/binary load rejection, recovery store round trip and pruning, corrupt snapshot files, and stable recovery keys. Atomic saves, BOM preservation and external change detection are covered by the fidelity `files` test. |
+| `highlight.rs` (6) | Rust keywords/strings/comments/numbers with line reconstruction, checkpoints for open comments versus local renames, resumed comment scope until the closing delimiter, aliases and display names, unknown-language plain text, empty/multiline constructs without panic, Python. |
 | `text.rs` (3) | Line helpers with CRLF/no final newline, character-boundary rounding, EOL detection. |
 | `stats.rs` (3) | Words/chars/lines/reading time, empty document, CJK counted per character. |
 
@@ -40,6 +40,7 @@ Environment: Rust 1.89+ (measured on 1.100), no external services, no GPU requir
 
 For every fixture the tests assert:
 
+- **incremental parsing:** inserting `café`, four spaces, `- ` or CRLF at the first 24 line starts and at EOF matches a full parse in both directions (`parse_markdown_incremental` forwards and after the edit is undone);
 - parsing never panics and every block/cell/content range is within bounds and on UTF-8 character boundaries, with the sliced bytes matching expectations;
 - `edit::block_chunks` concatenation equals the file byte-for-byte (no gaps or overlaps);
 - editing inside several leaf ranges preserves every byte outside the edited range, undo restores the original exactly, redo re-applies;
@@ -53,24 +54,24 @@ Two real engine bugs were found by these tests and fixed (link reference definit
 
 ## 3. Renderer tests (`liltmd-render`)
 
-- **Math:** inline and display rendering, scripts, fractions, roots, delimiters, matrices, arrays, unknown commands, malformed input, and deeply nested expressions.
-- **Mermaid:** flowchart parsing (shapes, edge styles, labels, chains, `&` groups, subgraphs, directives), cycle handling, rank directions, sequence parsing (participants, all arrow forms, notes, nested blocks, autonumber), unsupported type cards, empty input, layout bounds and fit-scaling math, plus render smoke tests.
+- **Math:** inline and display rendering, scripts, fractions, roots, overset/underset, substack, delimiters, matrices, array alignment and rules, unknown commands, malformed/arbitrary input safety, empty input height, and cache reuse, invalidation and bounds.
+- **Mermaid:** flowchart parsing (shapes, edge styles, labels, chains, `&` groups, subgraphs, unsupported statements), cycle/self-loop and skip/back-edge routing, rank directions, long node/edge labels, sequence parsing (participants, all arrow forms, notes, nested blocks, autonumber), unsupported type cards, empty input, layout bounds and fit-scaling math, width scaling, arbitrary-input safety, render smoke tests, and cache reuse, invalidation and bounds.
 
 ## 4. App tests (`liltmd-app`)
 
-- `app`: switching panes, copying from read-only Preview, Focus mode cues, and screenshot demos.
-- `app::editor_interactions`: block menu, keyboard focus and moves, drop position before and after scrolling, cancellation, and Undo. Both Source paths check wrapped rows with line numbers on and off, drag selection, Shift+Left, and copied text.
-- `themes::tests::selection_contrast_in_builtin_themes`: selected text against the highlight (4.5:1) and the highlight against the editor (3:1) in both modes of every built-in theme.
-- `app_ui::automation`: scripted Tab events move focus between search options before capture.
-- `app_ui::modals`: multi-frame preset entry, replacement confirmation, deferred drafts, discard and restore, and retry after a real write failure during close or quit.
-- `settings_ui`, `widgets`, `theme` and `themes`: dialog geometry at 680 × 460 and 130% scale, switch labels and checked states, and dark input border contrast.
-- `config`: round trip through disk, recent-file de-duplication and cap, corrupt config falls back to defaults.
-- `sync`: reporting queues other views, following views do not echo back, `navigate_to` queues all views, disabled sync ignores reports.
-- `commands`: demo documents are valid Markdown with the expected constructs (front matter, outline, tables, math blocks), image path relativization, table snippet helper.
-- `themes`: built-in theme specs are valid and distinct for light/dark, a spec derives a full palette with contrast on accent fills, family lookup and fallback, custom theme JSON files round-trip through disk with invalid files reported and skipped, family list de-duplication, `spec_from_palette` round trip.
-- `views::visual` (slash commands): removal range is char-safe for multibyte text and stale indices, every slash action is safe on an empty document and produces the expected Markdown, conversions reopen the editor, snippets replace empty paragraphs/open code editors, actions undo, stale block indices are tolerated, command filtering handles unknown/unicode queries.
-- `views::source` (style cache): cached job equals a fresh build after edits, block shifts and undo; cache invalidates on theme and font-size changes.
-- `doc` (snapshot worker): snapshots coalesce to the newest version, `Drop` flushes pending writes, cancelled snapshots are not rewritten after removal, multiple documents are written.
+- `app`: pane focus cues and Focus mode, read-only Preview (copy/drag, history, shortcuts, toolbar, task glyphs), pending-parse Source styles/wrapping and current-text search, regex replace, Source select-all and theme atlas refresh, sidebar layering, and screenshot demo/session isolation.
+- `app::editor_interactions`: block-handle keyboard focus and moves, move menu, drag drop before and after scrolling with Undo, cancellation; Source caret-row tint in small and windowed documents with line numbers on and off, plus drag selection, Shift+Left and copied text in both sizes.
+- `app_ui::automation`: scripted Tab events move focus between search chips before capture; benchmark report waits for the last parse.
+- `app_ui::modals`: multi-frame preset entry, blank/duplicate validation and replacement confirmation, deferred drafts, discard/restore, and retry after a real write failure during close or quit.
+- `settings_ui`, `widgets`, `theme` and `themes`: dialog geometry at 680 × 460 and 130% max scale/density, responsive margins, about-row stacking, button/dialog theme tokens, switch accessibility metadata and stacking, dark input border/field contrast, built-in palette distinctness, primary-button AA contrast, control-label contrast, selection contrast, family lookup/fallback, custom theme files and `spec_from_palette`.
+- `config`: round trip through disk, recent-file de-duplication and cap, corrupt config fallback, and legacy migration keeping recovery and preferences together.
+- `sync`: report queueing/following/echo suppression, disabled sync, tall blocks and proportional block mapping, exact byte anchors, and navigation landing/source-byte behavior.
+- `commands`: demo documents are valid Markdown with the expected constructs (front matter, outline, tables, math blocks), and image path relativization.
+- `views::visual`: slash removal across multibyte text, empty-document slash actions, conversions reopening the editor, snippets, undo and stale block indices, filtering; code/math edit state, byte-exact selection replacement, Enter/list rebinding, click mapping, preview reuse while a parse is pending, transaction offset mapping, and the ignored `bench_active_code_typing` timing test.
+- `views::source`: style/range jobs equal fresh builds after edits, block shifts, undo, theme and font-size changes; UTF-8 window slices and search-mark shifting; deep code comment scope; window editing/selection and vertical targets; line metrics matching full-galley height; large-document bounded windows and edits.
+- `rich`/`rich::table`: inline and source search marks (links, math, CRLF, Unicode, invalid ranges), code-card and tall-card layout reuse/deferral, table geometry cache correctness/bounds and cached-frame cell layout counts, and visible-cell marks.
+- `views::table_ui` and `views::outline`: visual table alignment, virtualization, draft commits and offscreen active-cell editing; wrapped, long and indented outline windows.
+- `doc` (parse/snapshot workers): snapshots coalesce to the newest version, `Drop` flushes pending writes, cancellation/removal and multiple documents; pending snapshots materialize off-thread; parse snapshots match a full parse and incremental worker revisions match full parses; external-change content hashing and source line-index reuse.
 
 Run `cargo test --locked -p liltmd-app app_ui::modals` for the dialog flows. After changing scale or focus handling, run `cargo test --locked -p liltmd-app -- --test-threads=8` to catch interference between UI tests. Compare painted sizes with the requested scale, not a second read of the font helper.
 
@@ -88,11 +89,11 @@ target\debug\liltmd.exe --screenshot out.png --theme light --demo select --prese
 target\debug\liltmd.exe --screenshot out.png --theme light --demo typing --preset wysiwyg --type "Native **Markdown** editing. "
 ```
 
-Demos: `default` (full feature document), `table` (two tables), `table_edit` (opens a cell with the contextual toolbar), `math` (formulas), `slash` (opens the slash menu), `select` (selects a paragraph in the inline editor to show the floating toolbar), `typing` (opens an empty paragraph and injects real text input through the input queue; the injected text includes `**Markdown**` so the editor and preview visibly render bold), `newdoc` (creates a brand-new document after loading the demo, then types injected text straight into it, the regression check that a new document accepts keystrokes without a click), `mono` (document typeface set to IBM Plex Mono), `search` (fills find/replace), `settings`, `shortcuts`, `about`, `quit` (opens the save-before-quitting modal), `focus` (distraction-free mode), `empty`, `long` (generated 60-section document), `welcome` (no document). Presets are case-insensitive. Additional flags: `--theme-family <liltmd|solarized|gruvbox|nord|catppuccin|tokyo-night|github|custom:<name>>`, `--ui-scale <0.8-1.3>`, `--chrome-density <0|1|2>`.
+Demos: `default` (full feature document), `table` (two tables), `table_edit` (opens a cell with the contextual toolbar), `math` (formulas), `slash` (opens the slash menu), `select` (selects a paragraph in the inline editor to show the floating toolbar), `typing` (opens the first paragraph with its text selected and injects real text input through the input queue, replacing the selection; the example text includes `**Markdown**` so the editor and preview visibly render bold), `newdoc` (creates a brand-new document after loading the demo; pair with `--type` to type injected text straight into it, the regression check that a new document accepts keystrokes without a click), `mono` (document typeface set to IBM Plex Mono), `search` (fills find/replace), `settings`, `shortcuts`, `about`, `quit` (opens the save-before-quitting modal), `focus` (distraction-free mode), `empty`, `long` (generated 60-section document), `welcome` (no document). Presets are case-insensitive. Additional flags: `--theme-family <liltmd|solarized|gruvbox|nord|catppuccin|tokyo-night|github|custom:<name>>`, `--ui-scale <0.8-1.3>`, `--chrome-density <0|1|2>`, `--open <path>`, `--width <px>`, `--height <px>`, `--keep-open`.
 
 The [30 reference images](screenshots/) include Welcome, About, Settings, Visual, WYSIWYG math, and typing in both modes. The other captures cover Split, Source, Focus, tables, the slash menu, selection, Find, shortcuts, quit confirmation, new document input, mono text, 125% scale, Roomy density, and four alternate theme sets.
 
-At the default window size and scale, use these commands to check focus and pointer input:
+Choose a layout with `--preset default`, `source`, `split`, `wysiwyg`, `writing`, or `reading`. At the default window size and scale, use these commands to check focus and pointer input:
 
 ```powershell
 target\debug\liltmd.exe --screenshot menu.png --theme light --demo welcome --click '24,21'
@@ -102,7 +103,11 @@ target\debug\liltmd.exe --screenshot preview.png --theme dark --demo default --p
 
 Check that the three-line **Menu** button opens its menu, two Tabs focus **+**, and clicking Preview shows **Preview active** and **Select text to copy**.
 
-`--click` accepts semicolon-separated `x,y` pairs. Clicks run before `--keys` and `--type`. The app sends one comma-separated key token every two frames. `--type` sends a single text event to the focused editor. Capture waits for pending input. Use `--frames` to wait longer, for example to see the document after the two-second Focus cue disappears.
+`--click` accepts semicolon-separated `x,y` pairs. Set `--click-frame <n>` to schedule the first click (default frame 30). Clicks run before `--keys` and `--type`.
+
+`--keys` sends one comma-separated key token every two frames. `--type` sends a single text event to the focused editor. If PowerShell changes the quoting, set `LILTMD_KEYS` or `LILTMD_TYPE` instead of passing the corresponding flag.
+
+Capture waits for pending input. Use `--frames` to wait longer, for example to see the document after the two-second Focus cue disappears.
 
 **What screenshots have caught (details in RETRO):** dock tabs stretching to full width, panels painted in the wrong order (toolbar overlapping the tab bar), white scrollbars in dark mode and near-opaque dark scrollbars in light mode, a Math card painting text below its box, matrices with overlapping delimiters, the recovery modal appearing in automation runs, a table cell edit being cleared on the next frame, inline selection collapsing to a caret, the floating toolbar covering the selected line near the top, automation runs hanging after capture, and an unquoted `--type` argument being treated as files.
 
@@ -118,7 +123,7 @@ These items are not fully covered by automation and should be checked by hand be
 - [ ] **Drag and drop:** dropping one or several `.md` files from Explorer/Finder opens them in tabs; dropping a folder is ignored safely.
 - [ ] **Docking gestures:** drag a pane tab onto another pane to tab it, onto an edge to split, and out of the window to detach; drag a floating pane back; resize separators; close panes and re-open from the View menu; restart the app and confirm the layout persisted.
 - [ ] **Settings window:** the X inside the window and the window's own close affordance both dismiss it; changing theme mode, theme set, interface scale, interface density, typeface and sizes updates the UI live and persists after restart; Reload theme files / Save current as theme file / Open themes folder work with a custom JSON file dropped into the themes directory; an invalid theme file shows an error line.
-- [ ] **New document focus:** `Ctrl+N` from every preset (Default/Visual, Source, Split, WYSIWYG, Writing, Reading) followed by typing inserts text immediately without clicking.
+- [ ] **New document focus:** `Ctrl+N` from every preset (Default, Source, Split, WYSIWYG, Writing, Reading) followed by typing inserts text immediately without clicking.
 - [ ] **Pane tab context menu:** egui_dock's actions (close, etc.) work and don't break the layout; save a custom preset, switch between presets, rename/delete a custom preset, reset to defaults.
 - [ ] **Keyboard navigation:** Tab through menus, dialogs, toolbar, settings; Space/Enter activate; Esc closes popups and focus mode; shortcuts are not triggered while a modal is open.
 - [ ] **Undo/redo across views:** edit in Visual, undo from the menu, edit in Source, redo; coalescing behaves like typical editors.
@@ -137,6 +142,6 @@ These items are not fully covered by automation and should be checked by hand be
 ## 8. Adding tests
 
 - Engine change → unit test in the module plus, for Markdown constructs, a fixture and assertion in `tests/fidelity.rs`.
-- Renderer change → parser/layout unit test, and a `show_*` smoke test under `egui::__run_test_ui` when painting changes.
+- Renderer change → parser/layout unit test, and a `show_math`/`show_mermaid` or `ctx.run_ui` smoke test when painting changes.
 - UI change → pure-logic test where possible; otherwise add or extend a `--demo` state and capture light+dark screenshots; for the visual editor's edit/commit path, extend the `typing` automation.
 - Record any defect found and its resolution in `docs/RETRO.md`.

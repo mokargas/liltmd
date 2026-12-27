@@ -1,6 +1,6 @@
 # Retrospective
 
-This is a running record of what was built, in what order, what broke, how it was found and how it was fixed. It is meant to be honest about the remaining rough edges as well as the wins.
+Each entry describes the build at that stage. For current behaviour, see [Architecture](ARCHITECTURE.md). For repeatable checks, see [Testing](TESTING.md) and [Performance](PERFORMANCE.md).
 
 ## Stage 1: Technical feasibility and architecture
 
@@ -26,6 +26,7 @@ This is a running record of what was built, in what order, what broke, how it wa
 - Backspace coalescing did not merge because the merged inverse edit's `end` was miscomputed and the condition required the *new* inverse text to be empty (deletions have non-empty inverse text). Fixed and covered by the coalescing tests.
 - `Transaction::apply_edits_to_string` treated edges as pre-edit coordinates while the revision log stores sequential edits. Split into two functions with explicit semantics: `apply_to_string` (sorted, non-overlapping, pre-edit coordinates) and `apply_edits_to_string` (sequential replay for log entries).
 - Heading closing-hash stripping left a trailing space ("Heading ") in the content range; fixed by trimming whitespace after removing the closing sequence, both in block parsing and outline collection.
+- On lines with non-ASCII text, comrak's `sourcepos` columns gave unreliable byte offsets for ATX headings. `markdown.rs` now computes the heading content range directly from the source line.
 - Table splitting logic was rewritten once after review; the first version had a convoluted tail-cell condition that mishandled rows without trailing pipes and escaped pipes. The current splitter is covered by tests for both.
 - `blockquote` prefixes were styled at the wrong offsets for nested lines until the quote-marker pass was changed to scan line starts.
 
@@ -135,6 +136,7 @@ User feedback after trying the built exe: cannot type in a new document; Setting
 - **Toolbars too tight; make it configurable.** Toolbar height 36 → 44 px, `item_spacing.x` 1 → 3 px, group padding 8 → 12 px, separators 9 → 15 px wide; tab bar 42 px with 32 px tabs; status bar 26 → 28 px. In addition to the Appearance controls above, Settings → Workspace carries the existing toolbar visibility/position/group switches and the new Interface density. Screenshots at compact and roomy densities confirm the chrome changes (`crop` checks during development; default 100% in the shipped shots).
 - **Themes: common sets and bring-your-own.** New `themes.rs`: a `ThemeSpec` (nine colours) derives the full palette and syntax palette. Seven sets ship: LiltMD (default), Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub, each with light and dark variants and a pair of preview swatches in the picker. Users drop JSON files into `<data dir>/themes/` (auto-created); Settings lists them, can reload, can save the current colours as a spec file, and can open the folder in the OS file manager. `--theme-family <id>` and `--theme-family custom:<name>` drive it from the CLI. Verified in screenshots for Gruvbox dark, Solarized light, Nord dark, Catppuccin light (`docs/screenshots/theme-*.png`); 6 unit tests cover spec validation, palette derivation, on-accent contrast, custom file round-trips, invalid-file errors and family listing.
 - **Widget ids in repeated settings rows.** Adding a second "Compact" segmented option (Interface density) triggered egui's red "First use of widget ID" warning because `setting_row` created a child `Ui` without an id salt. Rows now use `.id_salt(("liltmd-setting-row", label))`; warning gone in the re-captured settings screenshot.
+- Older settings files used a `serif_body` flag. When `doc_font` replaced it, `TypographySettings` continued to load those files by ignoring the old flag. If `doc_font` is absent, the typeface defaults to `DocFont::Serif`.
 
 **Regression checks after the round:** clippy `-D warnings`, fmt, 141 tests (16 app incl. 6 theme tests), release build, and all light/dark screenshots re-captured. The accessibility section of `docs/DESIGN.md` now cites the measured contrast ratios.
 
@@ -275,18 +277,21 @@ The trailing-paragraph benchmark missed a cost inside the active code editor. Ev
 
 The benchmark runner could print a previous report when a run exited without writing a new one. It now requests a unique file for each run and checks the work counts before publishing the report.
 
-## Releasing under a new name
+## Release checks for 0.2.0
 
-Seemd 0.1.0 restores Markdown associations on uninstall even if another app has taken over. LiltMD skips the association task when Seemd has a backup in the same registry hive. Repairs preserve the original handler, and uninstall checks that the extension still points to LiltMD before restoring it.
+An older Windows installer could overwrite a later choice of Markdown editor on uninstall. Repairs now preserve the original handler. Uninstall restores it only if the extension still points to LiltMD.
 
 Two CI runs stopped on punctuation in a Rust doc comment before packaging began. The local Rust checks missed it. Before tagging, run the public-copy check from `ci.yml`, extract the notes with `python scripts/release_notes.py <version>` and check the version of the executable inside the portable ZIP. CI passes the Cargo version to packaging scripts, so a successful CI build alone cannot catch stale local defaults.
 
-## Remaining rough edges / follow-ups
+The [release workflow](https://github.com/mokargas/liltmd/actions/runs/52052527845) published six packages for Windows x64, macOS arm64 and Linux x64. All six downloads matched `SHA256SUMS`. This verified the artifacts, not installation or file associations on each OS.
+
+The original autofocus check covered only Visual. A Windows run with `--demo newdoc --preset source --type "Source accepts typing without a click."` also showed the injected text on line 1 of the new Source tab without a click.
+
+## Remaining limitations and follow-ups
 
 - Edits across blocks or changes to fence structure can still require a full parse. On large files, Preview and Visual can lag until the worker catches up.
 - Windowed Source handles committed IME text but does not display in-progress composition or support triple-click line selection.
 - Scroll anchors now track positions inside tall blocks. Different wrapping and block heights can still cause drift between panes.
 - Mermaid layout remains approximate. Unsupported diagram types show a raw-source card. The math renderer supports a subset of LaTeX, not arbitrary macros or font families.
 - The [manual QA checklist](TESTING.md#7-manual-qa-checklist) still needs a pass on each supported OS. Headless tests and light and dark captures cover dialog behaviour and layout, but not native file pickers, crash and relaunch, or screen reader announcements.
-- Verify the next build with the [packaging workflow](PACKAGING.md) on Windows, macOS, and Linux. The local debug build does not validate installers or file associations.
-- **New document autofocus** is tested through the Visual view (default preset). Opening a new document in the Source view requests focus on the Source `TextEdit` on its first frame; that path was verified by code review and request-focus logic, not by a dedicated `--type` screenshot (the automation helper always creates documents in the Visual view).
+- Check installation and file associations on each platform using the [packaging guide](PACKAGING.md).

@@ -1,16 +1,18 @@
 # Performance
 
-This document reports what was measured on the development machine, how it was measured, what the numbers mean, and where the limits are. Targets: **60+ FPS (frame time under 16 ms)** and **under 16 ms edit-to-preview latency** for typical documents, no UI stalls on large documents, with evidence. Numbers below are from the `--bench` harness driving the real release binary through the real edit → parse → render pipeline.
+`--bench` measures UI work per frame and the time until a parse is ready. Compare those figures with the 16.7 ms frame budget at 60 Hz and the 16 ms edit-to-parse target. Neither metric tells you when the updated Preview appears on screen.
 
 ## 1. Methodology
 
 ```bash
 cargo build --locked --release -p liltmd-app
-target/release/liltmd --bench --open doc.md --preset wysiwyg --bench-out report.json
+target/release/liltmd --bench --open README.md --preset wysiwyg --bench-out report.json
 ```
 
+On Windows, the release binary uses the GUI subsystem. Use `--bench-out report.json` or redirect stdout to capture the JSON report instead of relying on console output.
+
 - **Startup** (`startup_ms`): wall time from process start to the first rendered frame being submitted (`Instant` at process start until the first `App::ui` finishes).
-- **Frame times** (`frame_ms_*`): wall time spent inside `eframe::App::ui` per frame (not GPU present time or vsync wait), recorded for every frame from startup through the measurement window (85–213 frames), reported as p50/p90/p99/max.
+- **Frame times** (`frame_ms_*`): time spent inside `eframe::App::ui`, excluding GPU presentation and vsync. The report gives p50, p90, p99 and maximum times. The six checked-in reports each cover 85 frames. A run can take longer while waiting for a parse.
 - **Edit-to-parse latency** (`edit_to_parse_ms_*`): the time from applying a one-byte edit at the end of the document until the matching parse is available to the views, not until the next paint. The harness waits for each parse before issuing the next edit. For larger documents this includes the hand-off to the `liltmd-parse` worker and acceptance of its result. Current runs require 40 samples.
 - **Memory** (`memory_mb`): process working set (RSS) at report time: Windows `GetProcessMemoryInfo`, Linux `/proc/self/status` `VmRSS`; not collected on macOS (reports 0).
 - **Documents:** `bench-large.md`: 160 KB, 4,305 lines, 1,465 blocks (500 sections mixing headings, paragraphs with inline bold/italic/code/links, bullet lists, tables, Rust code blocks and quotes; 100 Rust code blocks). `bench-huge.md`: 1.6 MB, 43,041 lines, 14,650 blocks (the same content repeated 10x). Both are produced deterministically by `scripts/gen_bench_docs.py`.
@@ -18,7 +20,7 @@ target/release/liltmd --bench --open doc.md --preset wysiwyg --bench-out report.
 
 ## 2. Results
 
-These are the recordings from the final release build (JSON kept in `scripts/bench-results/`). `frame_max_index` is the frame on which the maximum occurred; in every run it is frame 0, the first paint.
+Sections 2.1 to 2.3 show an earlier release build. Section 2.4 summarises the [checked-in JSON reports](../scripts/bench-results/) from a separate run.
 
 ### 2.1 Frame times inside the UI loop
 
@@ -31,7 +33,7 @@ These are the recordings from the final release build (JSON kept in `scripts/ben
 | `huge-wysiwyg` | 1.6 MB / 43,041 lines / 14,650 blocks | WYSIWYG preset | 10.61 | 12.75 | 17.29 | 43.29 | 0 |
 | `huge-reading` | 1.6 MB / 43,041 lines | Reading preset | 3.55 | 5.98 | 8.72 | 28.46 | 0 |
 
-### 2.2 Edit-to-preview latency
+### 2.2 Edit-to-parse latency
 
 | Benchmark | Document | Preset | Edit→parse p50 (ms) | Edit→parse p95 (ms) | Samples |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -55,17 +57,29 @@ These are the recordings from the final release build (JSON kept in `scripts/ben
 
 Debug-build screenshot runs (not representative of latency, included for scale): 11-frame capture runs average 1.0–6.5 ms per frame inside `App::ui` at 1360×860 on the small demo documents, with startup-to-first-frame around 590 ms.
 
+### 2.4 Current checked-in single-run reports
+
+The six JSON reports currently tracked in `scripts/bench-results/` are single runs through the current harness. Each completed 40 edit samples over 85 frames, added 40 bytes, and recorded its maximum frame on frame 0. They supersede the Section 2 tables for the checked-in artifacts; all times are milliseconds.
+
+| Benchmark | Frame p50 | Frame p90 | Frame p99 | Frame max | Edit→parse p95 | Startup | RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `large-wysiwyg` | 1.21 | 4.56 | 9.97 | 32.13 | 3.41 | 542 | 268.9 |
+| `large-source` | 1.05 | 4.74 | 7.51 | 49.29 | 4.18 | 591 | 269.1 |
+| `large-reading` | 0.56 | 4.48 | 5.64 | 26.17 | 4.29 | 513 | 265.2 |
+| `large-split` | 1.12 | 4.68 | 11.13 | 53.97 | 3.66 | 516 | 270.3 |
+| `huge-wysiwyg` | 7.86 | 10.43 | 15.99 | 38.82 | 9.98 | 624 | 295.9 |
+| `huge-reading` | 1.98 | 4.46 | 6.84 | 28.55 | 15.17 | 579 | 281.7 |
+
 ## 3. Interpretation against the targets
 
-- **60+ FPS (≤ 16.7 ms/frame):** met at p50 and p90 for WYSIWYG, Reading and Source on the 160 KB document, and at p90 for both 1.6 MB configurations. Two configurations on the 160 KB document exceed 16.7 ms at p90 or p99: Split is 18.95 ms at p90 (13.13 ms median) and Source is 28.85 ms at p99 (its p90 is 14.36 ms). In those presets, the visible text is held by a single `egui::TextEdit` whose layout is rebuilt for the visible text on change and when scrolling exposes new content; the 100 Rust code blocks in this document are also syntect-highlighted in the full-document source job. WYSIWYG and Reading, which render only the blocks near the viewport, stay comfortably inside budget at p99 (11.1 ms and 5.8 ms at 160 KB; 17.3 ms and 8.7 ms at 1.6 MB).
-- **The single slow frame is always the first one:** `frame_max_index` is 0 in all six runs. Frame 0 lays out the initial document (all 100 code blocks highlighted for the first time in Source/Split, first paint of the visible blocks in Visual/Preview, egui/wgpu warm-up). After that, the slowest frame on the 160 KB document is bounded by the p99 figures above, and on the 1.6 MB document no frame after frame 0 exceeds the p99 plus a few milliseconds.
-- **Under 16 ms edit-to-preview:** met with a wide margin for the 160 KB document (p95 3.3–3.7 ms) in every preset. For the 1.6 MB document the full parse takes 74–81 ms and runs on the `liltmd-parse` worker thread: the UI keeps rendering and scrolling during that time (frames remain 3–13 ms p50), and the views update when the worker's result for the current revision arrives. This is the intended behaviour for very large documents (see limits).
-- **No stalls on large documents:** the 1.6 MB stress run shows no main-thread stall after the first paint; scrolling and editing never block the UI thread.
-- **Memory:** 247–303 MiB RSS for documents of 160 KB–1.6 MB, dominated by the egui/wgpu stack, font atlas and glyph cache; document storage is a Rope (a few MB at most) and parsed models are recycled per revision.
+- **Frame budget:** In the earlier runs, Split exceeded 16.7 ms at p90 on the 160 KB file. Source on that file and WYSIWYG on the 1.6 MB file exceeded it at p99. In the checked-in reports, the highest p99 was 15.99 ms (`huge-wysiwyg`).
+- **First frame:** Frame 0 took the longest in each run. It includes initial layout and renderer warm-up. All six checked-in maxima exceeded 16.7 ms.
+- **Edit-to-parse latency:** In the checked-in reports, p95 ranged from 3.4 to 4.3 ms at 160 KB and from 10.0 to 15.2 ms at 1.6 MB. The earlier 1.6 MB runs took 74 to 81 ms. Large files use a background worker so the UI can paint while it waits.
+- **Memory:** RSS ranged from 247 to 303 MiB in the earlier runs and 265 to 296 MiB in the checked-in reports. This includes the renderer, font atlas and glyph cache as well as the document.
 
 ### 3.1 Re-measurement after the bug-hunt round
 
-After the interaction fixes and cache improvements - full results are in `scripts/bench-results/` - the same six benchmark runs gave:
+After the interaction fixes and cache improvements, the same six benchmark runs gave (historical; the reports now in `scripts/bench-results/` are from a different sweep):
 
 | Benchmark | Frame p50 (ms) | Frame p90 (ms) | Frame p99 (ms) | Edit→parse p95 (ms) |
 | --- | ---: | ---: | ---: | ---: |
@@ -80,7 +94,7 @@ Run-to-run variation on this machine is roughly ±10–25% on p90/p99 for the so
 
 A follow-up run after adding the source galley cache (see `docs/RETRO.md`) gave `large-source` p50 7.75 / p90 15.16 / p99 23.19 ms and `large-split` p50 9.71 / p90 15.75 / p99 25.56 ms: idle and scrolling frames in the source presets no longer rebuild the Markdown layout, while edit frames (which still re-lay-out the changed text) set the tail.
 
-After moving recovery snapshots to a background worker and caching per-block source styling (final numbers in `scripts/bench-results/`):
+After moving recovery snapshots to a background worker and caching per-block source styling (historical numbers from that pass):
 
 | Benchmark | Frame p50 (ms) | Frame p90 (ms) | Frame p99 (ms) | Frame max (ms) | Edit→parse p95 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -91,7 +105,7 @@ After moving recovery snapshots to a background worker and caching per-block sou
 | `huge-wysiwyg` | 8.27 | 12.32 | 17.33 | 39.69 | 74.93 |
 | `huge-reading` | 2.31 | 5.86 | 6.85 | 29.89 | 81.02 |
 
-Source p50 is now ~6.6 ms (from 10.9 ms before caching) and Split p90 13.2 ms; the remaining source-preset tail is the full-document text layout on edit frames, measured at ~2 ms layout + ~0.3 ms cached job assembly after the first frame (job construction dropped from ~4 ms to well under 1 ms once unchanged blocks are reused).
+At that pass Source p50 had fallen to ~6.6 ms (from 10.9 ms before caching) and Split p90 to 13.2 ms; the remaining source-preset tail was the full-document text layout on edit frames, measured at ~2 ms layout + ~0.3 ms cached job assembly after the first frame (job construction dropped from ~4 ms to well under 1 ms once unchanged blocks were reused).
 
 
 ### 3.2 Large-document viewport comparison
@@ -161,12 +175,12 @@ Absolute times varied, but the slowest cached run median beat the fastest baseli
 
 ## 4. What was done to get there
 
-- **Per-block source highlighting.** The first Source implementation applied syntax styles to a whole-document run list (`set_range` rebuilt the run vector on every style change), which is O(blocks × runs) and made the Source preset take 240–680 ms per frame on the 164 KB document. `build_markdown_job` now computes local run lists per top-level block and appends them in order; source frame time dropped to ~10 ms p50 and the 1.6 MB document became usable at all. The same per-block approach is used by the Visual inline highlight job.
+- **Per-block source highlighting.** The first Source implementation applied syntax styles to a whole-document run list (`set_range` rebuilt the run vector on every style change), which is O(blocks × runs) and made the Source preset take 240–680 ms per frame on the 164 KB document. `build_markdown_job_range` now computes local run lists per top-level block, reuses unchanged blocks through `StyleCache`, and appends them in order; source frame time dropped to ~10 ms p50 and the 1.6 MB document became usable at all. The same per-block approach is used by the Visual inline highlight job.
 - **Virtualized Visual and Preview.** Both views keep `positions: Vec<(start_byte, top, height)>` from the previous frame, measure heights once per block and cache them by start byte (invalidated when the parsed revision changes), and only render blocks within the viewport ± 700–900 px, estimating the rest with `rich::estimate_block_height`. Synchronized-scroll targets and the top-visible-block anchor are computed from the cached positions rather than from laid-out widgets.
 - **Revision-keyed caches.** The source mirror, preview text, visual text, measured heights and inline jobs are keyed by document/parse revision and only updated when it changes; incremental edits are applied through the 512-entry revision log instead of copying the rope. The syntax-highlight cache looks up each code block by content start and checks the exact source and language before reuse. An earlier version cleared it on every keystroke, which forced all 100 code blocks to be re-highlighted on each typed character (p90 26 ms, max 52 ms on the 160 KB document). With the persistent cache and per-block source styling, Source p90 dropped to ~14 ms.
-- **Background parsing and recovery.** After initial open, edits above `SYNC_PARSE_LIMIT` (400 KB) queue a copy-on-write rope snapshot. The parse worker skips superseded revisions and converts the snapshot to text. For edits inside a closed top-level fence it can reparse just that block if the boundaries still match. The recovery worker also converts periodic snapshots to text off the UI thread.
+- **Background parsing and recovery.** Documents above `SYNC_PARSE_LIMIT` (400 KB) send a copy-on-write rope snapshot to the parse worker. The worker skips superseded revisions and converts the snapshot to text; it reuses the previous parse when a single-line edit is confined to one top-level paragraph, a plain paragraph is appended at EOF after a blank line, or the content of a closed top-level fenced code block is edited and still parses identically. Other edits fall back to a full `comrak` parse. The recovery worker also converts periodic snapshots to text off the UI thread.
 - **Minimal edits.** Typing a character produces one `TextEdit` splice from `minimal_diff`; the Rope updates in O(log n). Undo coalescing keeps the history small.
-- **Event-driven painting.** Repaints are requested only for background parse completion, automation, toasts and animations; an idle window does not redraw (egui + wgpu present on demand).
+- **Event-driven painting.** Repaints are requested for background parse work, automation, focus/toast timers and UI state changes; an idle window does not redraw continuously (egui + wgpu present on demand).
 - **Native painter renderers.** Each egui context caches up to 64 math layouts and 32 layouts per Mermaid diagram kind. Math sources over 16 KiB and Mermaid sources over 32 KiB bypass these caches. The renderer looks up text galleys at paint time so cached geometry cannot hold stale font atlas references.
 
 ## 5. Known limits
@@ -174,24 +188,24 @@ Absolute times varied, but the slowest cached run median beat the fastest baseli
 - **Parsing:** edits outside the incremental path, including changes across blocks, can still require a full `comrak` parse. On large documents the worker can lag behind typing.
 - Source and Split use a single `TextEdit` for small documents. Above 96 KiB or 1,200 lines, Source lays out a window of lines. A single very long line can still cost more than a frame.
 - **First paint** can still exceed the frame budget for a large table or a single long code block. The p50 improvements in section 3.2 do not eliminate these stalls.
-- **Memory** grows with the egui font atlas, glyph cache and image cache; RSS at 1.6 MB is ~303 MiB, not a function of document size alone.
-- **Scope:** historical measurements are single runs. Sections 3.2 through 3.4 compare five runs per build and case. Frame times cover the UI loop on one machine, not GPU presentation or input-to-photon latency.
+- **Memory** grows with the egui font atlas, glyph cache and image cache; RSS at 1.6 MB was ~303 MiB in the Section 2 pass and 282–296 MiB in the Section 2.4 reports, not a function of document size alone.
+- **Scope:** Sections 2 and 2.4 report single runs. Sections 3.2–3.4 and 3.6 compare five runs per build and case. Frame times cover the UI loop on one machine, not GPU presentation or input-to-photon latency.
 
 ## 6. Reproducing
 
 ```bash
 # 1. Build the release binary
-cargo build --release -p liltmd-app
+cargo build --locked --release -p liltmd-app
 # 2. Generate five documents and run the twelve benchmark cases
 pwsh scripts/bench.ps1 -SkipBuild -OutDir target/bench-current
 # 3. Or run a single configuration by hand
 python scripts/gen_bench_docs.py
-cargo run --release -p liltmd-app -- --bench --open scripts/bench-data/bench-large.md --preset wysiwyg --bench-out report.json
+cargo run --locked --release -p liltmd-app -- --bench --open scripts/bench-data/bench-large.md --preset wysiwyg --bench-out report.json
 ```
 
-`scripts/gen_bench_docs.py` writes the original `bench-large.md` and `bench-huge.md` plus three stress cases under `scripts/bench-data/`. `bench-mixed.md` has 2 MiB of sections, lists, tables and code. `bench-table.md` has one five-column table with 2,000 body rows. `bench-code.md` has one Rust function with 2,000 assignments. Each stress case ends with a paragraph for the 40 one-byte edits.
+`scripts/gen_bench_docs.py` writes the original `bench-large.md` and `bench-huge.md` plus three stress cases under `scripts/bench-data/`. `bench-mixed.md` has 2 MiB of sections, lists, tables and code. `bench-table.md` has one five-column table with 2,000 body rows. `bench-code.md` has one Rust function with 2,000 assignments. Each stress case ends with a paragraph for the 40 one-byte edits. `scripts/bench.ps1` regenerates those documents before running the twelve cases.
 
-Use separate `-OutDir` paths to compare builds on the same machine. The default directory, `scripts/bench-results/`, contains historical reports. The script checks the exit code, frame count, document size, block count and edit samples before replacing each report. Omit `-SkipBuild` to build first.
+Use separate `-OutDir` paths to compare builds on the same machine. The default directory, `scripts/bench-results/`, contains the checked-in reports shown in Section 2.4. The script checks the exit code, frame count, document size, block count and edit samples before replacing each report. Omit `-SkipBuild` to build first.
 
 To check editing inside a code block, run the widget regressions separately. The first checks insertion after Unicode text and a blank line with CRLF endings. The second checks Preview reuse in both themes and types again after the parse catches up. Neither test measures elapsed time.
 

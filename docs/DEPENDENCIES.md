@@ -4,8 +4,8 @@ LiltMD is distributed under the MIT License (see [`LICENSE`](../LICENSE)).
 This document records the direct dependencies, the bundled fonts, the
 transitive license landscape, and how to reproduce a release build.
 
-- Project version: `0.1.0`
-- Rust toolchain: `1.89+` (workspace `rust-version = "1.89"`, tested with `1.100`)
+- Project version: `0.2.0`
+- Rust toolchain: current stable, tested with `1.100` (see [Reproducible builds](#reproducible-builds))
 - Dependency versions below reflect the committed `Cargo.lock` at the time of
   writing. `Cargo.lock` is the source of truth for exact versions.
 
@@ -35,7 +35,7 @@ transitive license landscape, and how to reproduce a release build.
 | Crate | Version | License | Used by | Purpose and why it was chosen |
 | --- | --- | --- | --- | --- |
 | `comrak` | 1.4.0 | BSD-2-Clause | `liltmd-core` | CommonMark + GitHub Flavored Markdown parser and AST (tables, task lists, strikethrough, autolinks, footnotes). Chosen as the authoritative block/inline parser for the document model. Built with `default-features = false` to avoid unused syntax-extension dependencies. |
-| `pulldown-cmark` | 0.13.6 | MIT | `liltmd-core` | Fast pull parser with exact byte-offset ranges, used for inline spans (`liltmd_core::inline`) that drive visual-editor styling, markers and click mapping. Chosen alongside comrak (block model) for its precise source ranges. Built with `default-features = false`. |
+| `pulldown-cmark` | 0.13.6 | MIT | `liltmd-core`, `liltmd-app` | Fast pull parser with exact byte-offset ranges, used for inline spans (`liltmd_core::inline`) that drive visual-editor styling, markers and click mapping. Chosen alongside comrak (block model) for its precise source ranges. Built with `default-features = false`. |
 | `ropey` | 1.6.1 | MIT | `liltmd-core` | Rope text buffer providing O(log n) edits and cheap snapshots for large documents. Chosen over `String`/gap buffers to keep undo/redo transactions and cursor mapping efficient. |
 | `syntect` | 5.3.0 | MIT | `liltmd-core`, `liltmd-app` | Syntax highlighting for fenced code blocks and editor tokens. Chosen for its bundled Sublime syntax/theme definitions and mature Rust API. Built with `default-features = false` and `features = ["default-fancy"]`. |
 | `regex` | 1.13.2 | MIT OR Apache-2.0 | `liltmd-core` | Regular-expression support for Markdown extensions and text utilities. Chosen as the standard, linear-time-safe Rust regex engine. |
@@ -52,7 +52,7 @@ transitive license landscape, and how to reproduce a release build.
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `liltmd-app` | PNG encoding of UI screenshots (automation/QA mode) and decoding of the window icon. Chosen with `default-features = false` and `features = ["png"]` so only the required codec is compiled in. |
 | `log` | 0.4.35 | MIT OR Apache-2.0 | `liltmd-app` | Logging facade used throughout the app. Chosen as the ecosystem-standard logging API. |
 | `env_logger` | 0.11.13 | MIT OR Apache-2.0 | `liltmd-app` | Logging backend controlled by `RUST_LOG`. Chosen so debug output can be enabled without recompiling. |
-| `tempfile` | 3.27.0 | MIT OR Apache-2.0 | `liltmd-core` (dev-dependency) | Temporary files and directories in unit tests. Test-only; not linked into release binaries. |
+| `tempfile` | 3.27.0 | MIT OR Apache-2.0 | `liltmd-core`, `liltmd-app` (dev-dependencies) | Temporary files and directories in unit tests. Test-only; not linked into release binaries. |
 
 
 ## Evaluated but not adopted
@@ -130,9 +130,21 @@ is GPL-only or AGPL.
 
 ## Reproducible builds
 
-- **Toolchain:** Rust `1.89` or newer is required (`rust-version = "1.89"` in
-  the workspace manifest). Releases are built and tested with Rust `1.100`.
-  Pin a toolchain with `rustup override set 1.100` or a `rust-toolchain.toml`.
+- **Toolchain:** Use current stable Rust, as CI does. The workspace declares
+  `rust-version = "1.89"`, but that version cannot build the locked app.
+  For example, `eframe` pulls in `parlance` 0.1.2, which requires Rust 1.96.
+  The local tests and measurements used Rust 1.100.
+- **Linux:** On Ubuntu, install a C++ toolchain and the development packages
+  used by [CI](../.github/workflows/ci.yml):
+
+  ```sh
+  sudo apt-get update
+  sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+    libgtk-3-dev libxkbcommon-dev libxcb1-dev libxcb-render0-dev \
+    libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev libssl-dev \
+    libudev-dev libfontconfig1-dev
+  ```
+
 - **Locked dependencies:** `Cargo.lock` is committed. Always build releases
   with `--locked` so the resolved graph matches this document:
 
@@ -147,7 +159,7 @@ is GPL-only or AGPL.
   it:
 
   ```sh
-  cargo vendor vendor
+  cargo vendor --locked vendor
   mkdir -p .cargo
   cat > .cargo/config.toml <<'EOF'
   [source.crates-io]
@@ -168,10 +180,11 @@ is GPL-only or AGPL.
   plus the release binary:
   - Windows: `pwsh packaging/windows/build-installer.ps1` (Inno Setup, or a
     portable zip fallback) -> `dist/`.
-  - macOS: `bash packaging/macos/bundle.sh` -> `dist/LiltMD.app` and
-    `dist/liltmd-0.1.0-macos-<arch>.zip`.
-  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.1.0-linux-x64.tar.gz`
-    and, when `appimagetool` is already installed, an AppImage.
+  - macOS: `bash packaging/macos/bundle.sh` -> `dist/LiltMD.app`,
+    `dist/liltmd-0.2.0-macos-<arch>.zip` and `dist/liltmd-0.2.0-macos-<arch>.dmg`.
+  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.2.0-linux-<arch>.tar.gz`,
+    `dist/liltmd_0.2.0_<debarch>.deb` when `dpkg-deb` is available, and an
+    AppImage when `appimagetool` is already installed.
 
 ## Verification
 
