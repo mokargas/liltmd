@@ -21,11 +21,27 @@ use crate::config::same_path;
 /// background worker and views show the last parsed revision until it lands.
 pub const SYNC_PARSE_LIMIT: usize = 400_000;
 
+/// Text supplied to the parse worker. Snapshot requests keep the UI thread
+/// copy-free and let the worker materialize the string.
+enum ParseInput {
+    Text(String),
+    Snapshot(liltmd_core::document::TextSnapshot),
+}
+
+impl ParseInput {
+    fn into_text(self) -> String {
+        match self {
+            ParseInput::Text(text) => text,
+            ParseInput::Snapshot(snapshot) => snapshot.into_text(),
+        }
+    }
+}
+
 /// Background parse request.
 struct ParseRequest {
     doc_id: u64,
     revision: u64,
-    text: String,
+    text: ParseInput,
 }
 
 /// Message sent to the background parse worker.
@@ -128,14 +144,15 @@ impl ParseService {
         tx: &Sender<ParseResult>,
         cache: &mut HashMap<u64, CachedParse>,
     ) {
+        let materialized = req.text.into_text();
         let parsed = Arc::new(match cache.get(&req.doc_id) {
             Some(previous) => {
-                parse_markdown_incremental(previous.parsed.as_ref(), &previous.text, &req.text)
+                parse_markdown_incremental(previous.parsed.as_ref(), &previous.text, &materialized)
             }
-            None => parse_markdown(&req.text),
+            None => parse_markdown(&materialized),
         });
-        let stats = doc_stats(&req.text);
-        let text = Arc::new(req.text);
+        let stats = doc_stats(&materialized);
+        let text = Arc::new(materialized);
         let doc_id = req.doc_id;
         let revision = req.revision;
         cache.insert(
@@ -155,6 +172,21 @@ impl ParseService {
     }
 
     pub fn request(&self, doc_id: u64, revision: u64, text: String) {
+        self.enqueue(doc_id, revision, ParseInput::Text(text));
+    }
+
+    /// Queue a parse from a cheap document snapshot. The worker materializes
+    /// the text off the UI thread.
+    pub fn request_snapshot(
+        &self,
+        doc_id: u64,
+        revision: u64,
+        snapshot: liltmd_core::document::TextSnapshot,
+    ) {
+        self.enqueue(doc_id, revision, ParseInput::Snapshot(snapshot));
+    }
+
+    fn enqueue(&self, doc_id: u64, revision: u64, text: ParseInput) {
         if let Ok(mut map) = self.latest.lock() {
             if map.get(&doc_id).copied() == Some(revision) {
                 return;
@@ -170,6 +202,13 @@ impl ParseService {
 
     pub fn try_recv(&self) -> Option<ParseResult> {
         self.rx.try_recv().ok()
+    }
+
+    #[cfg(test)]
+    pub fn receive_parse(&self) -> ParseResult {
+        self.rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .expect("parse result")
     }
 
     pub fn forget(&self, doc_id: u64) {
@@ -192,6 +231,62 @@ impl Drop for ParseService {
     }
 }
 
+/// A recovery snapshot request whose text is still a cheap document snapshot.
+/// Metadata and the request timestamp are captured on the UI thread; the
+/// document string is materialized on the snapshot worker.
+pub struct PendingSnapshot {
+    key: String,
+    path: Option<PathBuf>,
+    title: String,
+    text: liltmd_core::document::TextSnapshot,
+    saved_at_ms: u64,
+    disk_hash: Option<u64>,
+    disk_len: Option<u64>,
+    disk_mtime_ms: Option<u64>,
+    dirty: bool,
+}
+
+impl PendingSnapshot {
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn materialize(self) -> RecoverySnapshot {
+        RecoverySnapshot {
+            key: self.key,
+            path: self.path,
+            title: self.title,
+            text: self.text.into_text(),
+            saved_at_ms: self.saved_at_ms,
+            disk_hash: self.disk_hash,
+            disk_len: self.disk_len,
+            disk_mtime_ms: self.disk_mtime_ms,
+            dirty: self.dirty,
+        }
+    }
+}
+
+enum SnapshotJob {
+    Ready(RecoverySnapshot),
+    Pending(PendingSnapshot),
+}
+
+impl SnapshotJob {
+    fn key(&self) -> &str {
+        match self {
+            SnapshotJob::Ready(snap) => &snap.key,
+            SnapshotJob::Pending(snap) => snap.key(),
+        }
+    }
+
+    fn materialize(self) -> RecoverySnapshot {
+        match self {
+            SnapshotJob::Ready(snap) => snap,
+            SnapshotJob::Pending(snap) => snap.materialize(),
+        }
+    }
+}
+
 /// Background writer for crash-recovery snapshots. `RecoveryStore::write_snapshot`
 /// serializes the whole document to JSON and writes it atomically; on large
 /// documents that is several milliseconds of disk I/O that must not happen on
@@ -203,14 +298,14 @@ struct SnapshotShared {
 }
 
 pub struct SnapshotService {
-    tx: Option<Sender<(u64, RecoverySnapshot)>>,
+    tx: Option<Sender<(u64, SnapshotJob)>>,
     shared: Arc<Mutex<SnapshotShared>>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl SnapshotService {
     pub fn start(store: RecoveryStore) -> Self {
-        let (tx, rx) = unbounded::<(u64, RecoverySnapshot)>();
+        let (tx, rx) = unbounded::<(u64, SnapshotJob)>();
         let shared = Arc::new(Mutex::new(SnapshotShared {
             seq: 0,
             latest: HashMap::new(),
@@ -219,7 +314,10 @@ impl SnapshotService {
         let handle = std::thread::Builder::new()
             .name("liltmd-snapshots".into())
             .spawn(move || {
-                let write_if_current = |seq: u64, snap: RecoverySnapshot| {
+                let write_if_current = |seq: u64, job: SnapshotJob| {
+                    // Materializing the snapshot text is CPU work on the worker;
+                    // only the cancellation check and file write need the lock.
+                    let snap = job.materialize();
                     // Hold the lock while writing so a cancel/remove issued by
                     // the UI thread is ordered strictly before or after the
                     // file operation, never interleaved with it.
@@ -234,22 +332,22 @@ impl SnapshotService {
                         log::warn!("recovery snapshot failed: {err}");
                     }
                 };
-                while let Ok((seq, mut snap)) = rx.recv() {
+                while let Ok((seq, mut job)) = rx.recv() {
                     // Coalesce whatever is already queued: for the same document
                     // keep only the newest snapshot; for different documents
                     // write each one (still checking it was not cancelled).
                     let mut current_seq = seq;
                     while let Ok((next_seq, next)) = rx.try_recv() {
-                        if next.key == snap.key {
-                            snap = next;
+                        if next.key() == job.key() {
+                            job = next;
                             current_seq = next_seq;
                         } else {
-                            write_if_current(current_seq, snap);
-                            snap = next;
+                            write_if_current(current_seq, job);
+                            job = next;
                             current_seq = next_seq;
                         }
                     }
-                    write_if_current(current_seq, snap);
+                    write_if_current(current_seq, job);
                 }
             })
             .ok();
@@ -260,21 +358,34 @@ impl SnapshotService {
         }
     }
 
-    /// Queue a snapshot for background writing. Cheap: moves the snapshot over
-    /// a channel; no file I/O or JSON serialization happens on the caller.
-    pub fn request(&self, snap: RecoverySnapshot) {
+    fn enqueue(&self, key: String, job: SnapshotJob) {
         let seq = match self.shared.lock() {
             Ok(mut g) => {
                 g.seq += 1;
                 let seq = g.seq;
-                g.latest.insert(snap.key.clone(), seq);
+                g.latest.insert(key, seq);
                 seq
             }
             Err(_) => return,
         };
         if let Some(tx) = &self.tx {
-            let _ = tx.send((seq, snap));
+            let _ = tx.send((seq, job));
         }
+    }
+
+    /// Queue a snapshot for background writing. Cheap: moves the snapshot over
+    /// a channel; no file I/O or JSON serialization happens on the caller.
+    pub fn request(&self, snap: RecoverySnapshot) {
+        let key = snap.key.clone();
+        self.enqueue(key, SnapshotJob::Ready(snap));
+    }
+
+    /// Queue a pending document snapshot. The caller only clones the rope
+    /// handle and metadata; text materialization and serialization happen on
+    /// the worker.
+    pub fn request_pending(&self, snap: PendingSnapshot) {
+        let key = snap.key().to_owned();
+        self.enqueue(key, SnapshotJob::Pending(snap));
     }
 
     /// Forget any queued snapshot for `key` so it is not (re)written after the
@@ -378,6 +489,8 @@ pub struct SourceState {
     /// of line `i`; `line_tops` has `line_heights.len() + 1` entries).
     pub line_heights: Vec<f32>,
     pub line_tops: Vec<f32>,
+    /// Base unwrapped row height for the current source style and font size.
+    pub row_height: f32,
     /// Inputs the line-height layout was computed for.
     pub heights_rev: u64,
     pub heights_parsed_rev: u64,
@@ -418,6 +531,7 @@ impl SourceState {
             galley_rev: u64::MAX,
             line_heights: Vec::new(),
             line_tops: Vec::new(),
+            row_height: 0.0,
             heights_rev: u64::MAX,
             heights_parsed_rev: u64::MAX,
             heights_wrap_bits: 0,
@@ -629,9 +743,7 @@ impl OpenDoc {
             self.parse_pending = false;
             self.parse_requested_rev = rev;
         } else {
-            let mut text = String::new();
-            self.doc.write_to(&mut text);
-            service.request(self.doc.id, rev, text);
+            service.request_snapshot(self.doc.id, rev, self.doc.text_snapshot());
             if !self.parse_pending {
                 self.parse_started = Instant::now();
             }
@@ -724,6 +836,23 @@ impl OpenDoc {
         )
     }
 
+    /// Build a recovery snapshot request without materializing the document
+    /// text on the caller's thread.
+    pub fn make_snapshot_request(&self) -> PendingSnapshot {
+        let disk = self.doc.disk.as_ref();
+        PendingSnapshot {
+            key: self.recovery_key.clone(),
+            path: self.doc.path.clone(),
+            title: self.title.clone(),
+            text: self.doc.text_snapshot(),
+            saved_at_ms: now_ms(),
+            disk_hash: disk.map(|d| d.hash),
+            disk_len: disk.map(|d| d.len),
+            disk_mtime_ms: disk.map(|d| d.mtime_ms),
+            dirty: self.is_dirty(),
+        }
+    }
+
     /// Save the document to its path (or `path` when provided) atomically.
     pub fn save_to(
         &mut self,
@@ -778,12 +907,7 @@ impl OpenDoc {
                 }
             }
             files::ExternalStatus::Changed(stamp) => {
-                let same_as_memory = {
-                    let mut text = String::new();
-                    self.doc.write_to(&mut text);
-                    let hash = liltmd_core::text::fnv1a64(text.as_bytes());
-                    stamp.hash == hash
-                };
+                let same_as_memory = stamp.hash == self.doc.content_hash();
                 if same_as_memory {
                     self.doc.disk = Some(stamp);
                     self.external = ExternalState::Synced;
@@ -889,14 +1013,66 @@ mod tests {
         assert!(wait_for(&store, "b", "beta"));
     }
 
-    fn receive_parse(service: &ParseService) -> ParseResult {
-        for _ in 0..600 {
-            if let Some(result) = service.try_recv() {
-                return result;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+    #[test]
+    fn pending_snapshot_materializes_on_worker_and_flushes_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().to_path_buf());
+        let svc = SnapshotService::start(store.clone());
+        let mut open = OpenDoc::new_untitled("draft αβ\n");
+        let key = open.recovery_key.clone();
+        svc.request_pending(open.make_snapshot_request());
+        // An edit after queuing must not change the queued snapshot's text.
+        let tx = Transaction::new("edit").edit(liltmd_core::TextEdit::insert(0, "x"));
+        open.doc.apply(tx).unwrap();
+        drop(svc);
+        let loaded = store.list_snapshots();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].key, key);
+        assert_eq!(loaded[0].title, "Untitled");
+        assert_eq!(loaded[0].text, "draft αβ\n");
+        assert!(loaded[0].dirty);
+    }
+
+    #[test]
+    fn cancelled_pending_snapshot_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().to_path_buf());
+        let svc = SnapshotService::start(store.clone());
+        let open = OpenDoc::new_untitled("draft");
+        let key = open.recovery_key.clone();
+        svc.request_pending(open.make_snapshot_request());
+        svc.cancel(&key);
+        store.remove_snapshot(&key).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(store.list_snapshots().is_empty());
+    }
+
+    #[test]
+    fn parse_snapshot_request_isolates_text_and_matches_full_parse() {
+        let mut text = "alpha\nβeta\n".to_string();
+        while text.len() < SYNC_PARSE_LIMIT + 1024 {
+            text.push_str("## Section\n\nParagraph with **bold** and *italic*.\n\n");
         }
-        panic!("timed out waiting for parse result");
+        let mut doc = Document::new(&text);
+        let service = ParseService::start();
+        service.request_snapshot(11, 1, doc.text_snapshot());
+        // Mutating the document after requesting must not affect the snapshot
+        // the worker materializes for revision 1.
+        let tx = Transaction::new("edit").edit(liltmd_core::TextEdit::insert(0, "X"));
+        doc.apply(tx).unwrap();
+        let first = service.receive_parse();
+        assert_eq!(first.revision, 1);
+        assert_eq!(*first.text, text);
+        assert_eq!(*first.parsed, parse_markdown(&text));
+        assert_eq!(first.stats, doc_stats(&text));
+
+        let edited = doc.text();
+        service.request_snapshot(11, 2, doc.text_snapshot());
+        let second = service.receive_parse();
+        assert_eq!(second.revision, 2);
+        assert_eq!(*second.text, edited);
+        assert_eq!(*second.parsed, parse_markdown(&edited));
+        assert_eq!(second.stats, doc_stats(&edited));
     }
 
     #[test]
@@ -907,7 +1083,7 @@ mod tests {
         }
         let service = ParseService::start();
         service.request(7, 1, text.clone());
-        let first = receive_parse(&service);
+        let first = service.receive_parse();
         assert_eq!(first.revision, 1);
         assert_eq!(*first.parsed, parse_markdown(&text));
         assert_eq!(first.stats, doc_stats(&text));
@@ -916,23 +1092,50 @@ mod tests {
         let at = text.find(needle).unwrap() + needle.len();
         text.insert_str(at, " edited");
         service.request(7, 2, text.clone());
-        let second = receive_parse(&service);
+        let second = service.receive_parse();
         assert_eq!(second.revision, 2);
         assert_eq!(*second.parsed, parse_markdown(&text));
         assert_eq!(second.stats, doc_stats(&text));
 
         text.push_str("tail");
         service.request(7, 3, text.clone());
-        let third = receive_parse(&service);
+        let third = service.receive_parse();
         assert_eq!(third.revision, 3);
         assert_eq!(*third.parsed, parse_markdown(&text));
 
         service.forget(7);
         let fresh = "# Replacement\n\nCompletely different text.\n";
         service.request(7, 4, fresh.to_string());
-        let fourth = receive_parse(&service);
+        let fourth = service.receive_parse();
         assert_eq!(fourth.revision, 4);
         assert_eq!(*fourth.parsed, parse_markdown(fresh));
+    }
+
+    #[test]
+    fn external_change_uses_content_hash_without_materializing() {
+        let mut open = OpenDoc::new_untitled("line1\r\nαβ\n");
+        let text = open.doc.text();
+        let mut stamp = DiskStamp {
+            len: text.len() as u64,
+            mtime_ms: 0,
+            hash: liltmd_core::text::fnv1a64(text.as_bytes()),
+        };
+        open.note_external_change(files::ExternalStatus::Changed(stamp.clone()));
+        assert_eq!(open.external, ExternalState::Synced);
+        assert_eq!(open.doc.disk, Some(stamp.clone()));
+
+        stamp.hash ^= 1;
+        open.note_external_change(files::ExternalStatus::Changed(stamp.clone()));
+        assert_eq!(
+            open.external,
+            ExternalState::Conflict {
+                stamp: stamp.clone()
+            }
+        );
+
+        open.doc.mark_clean();
+        open.note_external_change(files::ExternalStatus::Changed(stamp.clone()));
+        assert_eq!(open.external, ExternalState::ChangedOnDisk { stamp });
     }
 
     #[test]

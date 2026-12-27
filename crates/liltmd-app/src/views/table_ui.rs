@@ -2,8 +2,6 @@
 //! Visual view: click a cell to edit it, Tab/Enter to move, and a contextual
 //! toolbar for rows, columns and alignment.
 
-use std::ops::Range;
-
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
@@ -11,7 +9,7 @@ use liltmd_core::edit as edit_ops;
 use liltmd_core::markdown::{Alignment, Block, TableBlock, TableRow};
 use liltmd_core::Transaction;
 
-use crate::rich::{inline_galley, BaseKind, InlineBase};
+use crate::rich::table::{self, TableFlavor, PAD_X};
 use crate::theme::{Theme, TypographySettings};
 use crate::widgets;
 
@@ -92,25 +90,7 @@ pub fn show_table(
     width: f32,
 ) -> TableOutput {
     let p = &theme.palette;
-    let cols = table.column_count().max(1);
-    let pad_x = 10.0;
-    let pad_y = 6.0;
-    let header_base = InlineBase {
-        kind: match typo.doc_font {
-            crate::theme::DocFont::Serif => BaseKind::Serif,
-            crate::theme::DocFont::Sans => BaseKind::Sans,
-            crate::theme::DocFont::Mono => BaseKind::Mono,
-        },
-        size: typo.doc_font_size * 0.93,
-        color: p.text_primary,
-        bold: true,
-        italic: false,
-        line_height: 1.4,
-    };
-    let body_base = InlineBase {
-        bold: false,
-        ..header_base.clone()
-    };
+    let pad_x = PAD_X;
 
     // Validate active cell against the current table structure.
     if let Some((row, col)) = state.active_cell {
@@ -125,61 +105,10 @@ pub fn show_table(
         state.buffer.clear();
     }
 
-    // Measure natural widths.
-    let measure_cells = |ui: &Ui, row: &TableRow, base: &InlineBase| -> Vec<f32> {
-        (0..cols)
-            .map(|c| match row.cells.get(c) {
-                Some(cell) => {
-                    inline_galley(
-                        ui,
-                        text,
-                        &cell.content,
-                        theme,
-                        typo,
-                        base,
-                        f32::INFINITY,
-                        true,
-                    )
-                    .size()
-                    .x
-                }
-                None => 0.0,
-            })
-            .collect()
-    };
-    let mut natural = vec![56.0f32; cols];
-    let header_nat = measure_cells(ui, &table.header, &header_base);
-    for c in 0..cols {
-        natural[c] = natural[c].max(header_nat[c] + pad_x * 2.0);
-    }
-    for row in &table.rows {
-        let nat = measure_cells(ui, row, &body_base);
-        for (n, measured) in natural.iter_mut().zip(nat.iter()) {
-            *n = n.max(*measured + pad_x * 2.0);
-        }
-    }
-    // Editing needs a comfortable minimum cell width.
-    let min_edit_w = 150.0f32;
-    for n in natural.iter_mut() {
-        *n = n.max(min_edit_w.min(width / cols as f32));
-    }
-    let total: f32 = natural.iter().sum();
-    let mut col_w = natural.clone();
-    if total > width {
-        let min_w = 64.0;
-        let flexible: f32 = col_w.iter().map(|w| (w - min_w).max(0.0)).sum();
-        let need = (total - width).min(flexible);
-        if flexible > 0.0 {
-            for w in col_w.iter_mut() {
-                *w -= need * ((*w - min_w).max(0.0) / flexible);
-            }
-        }
-    } else if total < width {
-        let extra = width - total;
-        for w in col_w.iter_mut() {
-            *w += extra * (*w / total.max(1.0));
-        }
-    }
+    let (header_base, body_base) = table::table_bases(theme, typo);
+    let geometry = table::table_geometry(ui, text, table, width, theme, typo, TableFlavor::Visual);
+    let cols = geometry.cols;
+    let col_w = &geometry.col_w;
     let table_w: f32 = col_w.iter().sum();
 
     let mut edits: Vec<Transaction> = Vec::new();
@@ -347,183 +276,162 @@ pub fn show_table(
     }
 
     let table_top = ui.cursor().min.y;
-    let mut row_tops: Vec<f32> = Vec::new();
-    let mut y = table_top;
-
-    // Collect row data first so heights are known before drawing backgrounds.
-    struct RowInfo {
-        row: Option<usize>,
-        cells: Vec<(Range<usize>, String)>,
-        height: f32,
-    }
-    let mut rows_info: Vec<RowInfo> = Vec::new();
-    for (row_idx, row) in std::iter::once(None)
-        .chain((0..table.rows.len()).map(Some))
-        .enumerate()
-    {
-        let r = row_cells(table, row).unwrap();
-        let base = if row.is_none() {
-            &header_base
-        } else {
-            &body_base
-        };
-        let mut cells = Vec::with_capacity(cols);
-        let mut max_h = 0.0f32;
-        for (c, col_width) in col_w.iter().enumerate().take(cols) {
-            match r.cells.get(c) {
-                Some(cell) => {
-                    let galley = inline_galley(
-                        ui,
-                        text,
-                        &cell.content,
-                        theme,
-                        typo,
-                        base,
-                        col_width - pad_x * 2.0,
-                        true,
-                    );
-                    max_h = max_h.max(galley.size().y);
-                    cells.push((cell.content.clone(), text[cell.content.clone()].to_string()));
-                }
-                None => cells.push((0..0, String::new())),
-            }
-        }
-        let _ = row_idx;
-        rows_info.push(RowInfo {
-            row,
-            cells,
-            height: max_h.max(typo.doc_font_size * 1.4) + pad_y * 2.0,
-        });
-    }
+    let y = table_top + geometry.total_height;
+    let row_count = geometry.row_count();
+    let clip = ui.clip_rect();
+    let visible = geometry.visible_row_range(table_top, clip);
+    let active_row = match state.active_cell {
+        Some((None, _)) => Some(0usize),
+        Some((Some(r), _)) => Some(r + 1),
+        None => None,
+    };
 
     let mut edit_rect: Option<Rect> = None;
     let mut cell_rects: Vec<(Option<usize>, usize, Rect)> = Vec::new();
 
-    for info in &rows_info {
-        let row_h = info.height;
-        row_tops.push(y);
+    for row_idx in 0..row_count {
+        let row_in_clip = visible.contains(&row_idx);
+        let active_in_row = active_row == Some(row_idx);
+        if !row_in_clip && !active_in_row {
+            continue;
+        }
+        let row_ref = if row_idx == 0 {
+            None
+        } else {
+            Some(row_idx - 1)
+        };
+        let Some(r) = row_cells(table, row_ref) else {
+            continue;
+        };
+        let is_header = row_ref.is_none();
+        let base = if is_header { &header_base } else { &body_base };
+        let row_y = table_top + geometry.row_top(row_idx);
+        let row_h = geometry.row_height(row_idx);
         let mut x = start.x;
-        let mut max_cell_bottom = y + row_h;
-        for c in 0..cols {
-            let cell_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_w[c], row_h));
-            cell_rects.push((info.row, c, cell_rect));
-            let is_header = info.row.is_none();
-            let is_active = state.active_cell == Some((info.row, c));
-            let bg = if is_active {
-                p.bg_selected
-            } else if is_header {
-                p.table_header
-            } else {
-                p.bg_editor
-            };
-            ui.painter().rect_filled(cell_rect, 0.0, bg);
-            if is_header {
-                // Rounded top corners on the header row.
-                ui.painter().rect_filled(
-                    Rect::from_min_size(cell_rect.min, Vec2::new(cell_rect.width(), 1.0)),
-                    0.0,
-                    bg,
-                );
-            }
-            let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
-            let base = if is_header { &header_base } else { &body_base };
-            if is_active {
-                let inner = cell_rect.shrink2(Vec2::new(pad_x - 4.0, 2.0));
-                let mut child = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                let edit_id = egui::Id::new(("liltmd-table-cell", block.range.start, info.row, c));
-                if state.focus_requested {
-                    if let Some((s, e)) = state.restore_selection.take() {
-                        let mut st =
-                            egui::TextEdit::load_state(child.ctx(), edit_id).unwrap_or_default();
-                        let range = egui::text_selection::CCursorRange::two(
-                            egui::text::CCursor::new(s),
-                            egui::text::CCursor::new(e),
+        for (c, &col_width) in col_w.iter().enumerate() {
+            let cell_rect = Rect::from_min_size(Pos2::new(x, row_y), Vec2::new(col_width, row_h));
+            let is_active = state.active_cell == Some((row_ref, c));
+            let cell_model = r.cells.get(c);
+            if row_in_clip || is_active {
+                cell_rects.push((row_ref, c, cell_rect));
+                let bg = if is_active {
+                    p.bg_selected
+                } else if is_header {
+                    p.table_header
+                } else {
+                    p.bg_editor
+                };
+                ui.painter().rect_filled(cell_rect, 0.0, bg);
+                if is_header && row_in_clip {
+                    // Rounded top corners on the header row.
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(cell_rect.min, Vec2::new(cell_rect.width(), 1.0)),
+                        0.0,
+                        bg,
+                    );
+                }
+                let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
+                if is_active {
+                    let inner = cell_rect.shrink2(Vec2::new(pad_x - 4.0, 2.0));
+                    let mut child = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    let edit_id =
+                        egui::Id::new(("liltmd-table-cell", block.range.start, row_ref, c));
+                    if state.focus_requested {
+                        if let Some((s, e)) = state.restore_selection.take() {
+                            let mut st = egui::TextEdit::load_state(child.ctx(), edit_id)
+                                .unwrap_or_default();
+                            let range = egui::text_selection::CCursorRange::two(
+                                egui::text::CCursor::new(s),
+                                egui::text::CCursor::new(e),
+                            );
+                            st.cursor.set_char_range(Some(range));
+                            st.store(child.ctx(), edit_id);
+                        }
+                    }
+                    let had_focus = child.memory(|m| m.has_focus(edit_id));
+                    let edit = egui::TextEdit::singleline(&mut state.buffer)
+                        .id(edit_id)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::symmetric(4, 2))
+                        .font(FontId::new(base.size, typo.body_bold_family()))
+                        .text_color(p.text_primary)
+                        .align(cell_align2(align))
+                        .desired_width((col_width - pad_x * 2.0).max(40.0))
+                        .lock_focus(true);
+                    let out = edit.show(&mut child);
+                    if state.focus_requested {
+                        out.response.request_focus();
+                        state.focus_requested = false;
+                    }
+                    edit_rect = Some(cell_rect);
+                    // Keyboard navigation.
+                    let enter = child.input(|i| i.key_pressed(egui::Key::Enter));
+                    let tab = child.input(|i| i.key_pressed(egui::Key::Tab));
+                    let escape = child.input(|i| i.key_pressed(egui::Key::Escape));
+                    let focused_for_nav = had_focus || out.response.has_focus();
+                    if escape {
+                        state.clear_cell = true;
+                    } else if (enter || tab) && focused_for_nav {
+                        state.move_to = Some(match (row_ref, c) {
+                            (row, col) if col + 1 < cols => (row, col + 1),
+                            (None, _) => (table.rows.first().map(|_| 0), 0),
+                            (Some(r), _) if r + 1 < table.rows.len() => (Some(r + 1), 0),
+                            _ => (Some(table.rows.len().saturating_sub(1)), 0),
+                        });
+                    }
+                } else if row_in_clip {
+                    if let Some(cell) = cell_model {
+                        let galley = table::layout_cell_galley(
+                            ui,
+                            text,
+                            &cell.content,
+                            theme,
+                            typo,
+                            base,
+                            col_width - pad_x * 2.0,
+                            true,
                         );
-                        st.cursor.set_char_range(Some(range));
-                        st.store(child.ctx(), edit_id);
+                        let g = galley.size();
+                        let gx = cell_text_x(cell_rect, g.x, pad_x, align);
+                        let gy = cell_rect.center().y - g.y / 2.0;
+                        ui.painter()
+                            .with_clip_rect(cell_rect.intersect(ui.clip_rect()))
+                            .galley(Pos2::new(gx, gy), galley, base.color);
+                        let resp = ui.interact(
+                            cell_rect,
+                            egui::Id::new(("liltmd-table-hit", block.range.start, row_ref, c)),
+                            Sense::click(),
+                        );
+                        let cell_hovered = resp.hovered();
+                        let cell_clicked = resp.clicked();
+                        if cell_hovered {
+                            ui.painter().rect_filled(
+                                cell_rect,
+                                0.0,
+                                widgets::with_alpha(p.accent, 0x0E),
+                            );
+                            let _ = resp.on_hover_cursor(egui::CursorIcon::Text);
+                        }
+                        if cell_clicked {
+                            state.active_cell = Some((row_ref, c));
+                            let raw = text[cell.content.clone()].to_string();
+                            state.buffer = raw.clone();
+                            state.original = raw;
+                            state.focus_requested = true;
+                            state.restore_selection = None;
+                            state.clear_cell = false;
+                            state.move_to = None;
+                            state.base_rev = 1;
+                        }
                     }
                 }
-                let edit = egui::TextEdit::singleline(&mut state.buffer)
-                    .id(edit_id)
-                    .frame(egui::Frame::NONE)
-                    .margin(egui::Margin::symmetric(4, 2))
-                    .font(FontId::new(base.size, typo.body_bold_family()))
-                    .text_color(p.text_primary)
-                    .align(cell_align2(align))
-                    .desired_width((col_w[c] - pad_x * 2.0).max(40.0));
-                let out = edit.show(&mut child);
-                if state.focus_requested {
-                    out.response.request_focus();
-                    state.focus_requested = false;
-                }
-                edit_rect = Some(cell_rect);
-                // Keyboard navigation.
-                let enter = child.input(|i| i.key_pressed(egui::Key::Enter));
-                let tab = child.input(|i| i.key_pressed(egui::Key::Tab));
-                let escape = child.input(|i| i.key_pressed(egui::Key::Escape));
-                if escape {
-                    state.clear_cell = true;
-                } else if (enter || tab) && out.response.has_focus() {
-                    state.move_to = Some(match (info.row, c) {
-                        (row, col) if col + 1 < cols => (row, col + 1),
-                        (None, _) => (table.rows.first().map(|_| 0), 0),
-                        (Some(r), _) if r + 1 < table.rows.len() => (Some(r + 1), 0),
-                        _ => (Some(table.rows.len().saturating_sub(1)), 0),
-                    });
-                }
-                max_cell_bottom = max_cell_bottom.max(cell_rect.bottom());
-            } else {
-                let Some(cell) = row_cells(table, info.row).and_then(|r| r.cells.get(c)) else {
-                    x += col_w[c];
-                    continue;
-                };
-                let galley = inline_galley(
-                    ui,
-                    text,
-                    &cell.content,
-                    theme,
-                    typo,
-                    base,
-                    col_w[c] - pad_x * 2.0,
-                    true,
-                );
-                let g = galley.size();
-                let gx = cell_text_x(cell_rect, g.x, pad_x, align);
-                let gy = cell_rect.center().y - g.y / 2.0;
-                ui.painter()
-                    .with_clip_rect(cell_rect.intersect(ui.clip_rect()))
-                    .galley(Pos2::new(gx, gy), galley, base.color);
-                let resp = ui.interact(
-                    cell_rect,
-                    egui::Id::new(("liltmd-table-hit", block.range.start, info.row, c)),
-                    Sense::click(),
-                );
-                let cell_hovered = resp.hovered();
-                let cell_clicked = resp.clicked();
-                if cell_hovered {
-                    ui.painter()
-                        .rect_filled(cell_rect, 0.0, widgets::with_alpha(p.accent, 0x0E));
-                    let _ = resp.on_hover_cursor(egui::CursorIcon::Text);
-                }
-                if cell_clicked {
-                    state.active_cell = Some((info.row, c));
-                    let (_, raw) = &info.cells[c];
-                    state.buffer = raw.clone();
-                    state.original = raw.clone();
-                    state.focus_requested = true;
-                    state.restore_selection = None;
-                    state.clear_cell = false;
-                    state.move_to = None;
-                    state.base_rev = 1;
-                }
             }
-            x += col_w[c];
+            x += col_width;
         }
-        y = max_cell_bottom;
     }
     let table_rect = Rect::from_min_max(
         Pos2::new(start.x, table_top),
@@ -532,31 +440,26 @@ pub fn show_table(
 
     // Hairlines between rows and outer border.
     let painter = ui.painter().with_clip_rect(ui.clip_rect());
-    for (i, &top) in row_tops.iter().enumerate().skip(1) {
-        let _ = i;
+    let line_clip = clip.expand(1.0);
+    for boundary in 1..=row_count {
+        let line_y = table_top + geometry.row_top(boundary) - 0.5;
+        if line_y < line_clip.top() || line_y > line_clip.bottom() {
+            continue;
+        }
         painter.line_segment(
             [
-                Pos2::new(start.x, top - 0.5),
-                Pos2::new(start.x + table_w, top - 0.5),
+                Pos2::new(start.x, line_y),
+                Pos2::new(start.x + table_w, line_y),
             ],
             Stroke::new(1.0, p.table_border),
         );
     }
-    painter.line_segment(
-        [
-            Pos2::new(start.x, y - 0.5),
-            Pos2::new(start.x + table_w, y - 0.5),
-        ],
-        Stroke::new(1.0, p.table_border),
-    );
     painter.rect_stroke(
         table_rect,
         theme.radius(6),
         Stroke::new(1.0, p.table_border),
         StrokeKind::Inside,
     );
-    // Header top corners: overlay small rounded fills to clip corners visually.
-    let _ = table_w;
 
     // Reserve the layout space we consumed manually.
     let cursor_now = ui.cursor().min;
@@ -625,6 +528,7 @@ pub fn show_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use liltmd_core::markdown::BlockKind;
 
     fn cell_rect() -> Rect {
         Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 32.0))
@@ -645,5 +549,230 @@ mod tests {
         assert_eq!(cell_align2(Alignment::Left), Align2::LEFT_CENTER);
         assert_eq!(cell_align2(Alignment::Center), Align2::CENTER_CENTER);
         assert_eq!(cell_align2(Alignment::Right), Align2::RIGHT_CENTER);
+    }
+
+    fn parsed_table_pair(text: &str) -> (Block, TableBlock) {
+        let parsed = liltmd_core::markdown::parse_markdown(text);
+        parsed
+            .blocks
+            .into_iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Table(table) => Some((block.clone(), table.clone())),
+                _ => None,
+            })
+            .expect("table block")
+    }
+
+    fn tall_visual_table(rows: usize) -> String {
+        let mut text = String::from("| H1 | H2 | H3 |\n| --- | --- | --- |\n");
+        for i in 0..rows {
+            text.push_str(&format!("| cell {i} alpha | beta {i} | gamma {i} |\n"));
+        }
+        text
+    }
+
+    fn show_frame(
+        ctx: &egui::Context,
+        theme: &Theme,
+        typo: &TypographySettings,
+        text: &str,
+        block: &Block,
+        table: &TableBlock,
+        state: &mut TableUiState,
+        input: egui::RawInput,
+        clip_height: f32,
+    ) -> TableOutput {
+        let mut out = None;
+        let width = 420.0f32;
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.set_width(width);
+            let top = ui.cursor().min;
+            ui.set_clip_rect(Rect::from_min_size(top, Vec2::new(width, clip_height)));
+            out = Some(show_table(
+                ui, theme, typo, text, block, table, state, width,
+            ));
+        });
+        output.textures_delta.clear();
+        out.expect("table output")
+    }
+
+    fn test_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        ctx
+    }
+
+    #[test]
+    fn visual_table_lays_out_only_visible_rows_after_first_frame() {
+        let ctx = test_context();
+        let theme = Theme::new(crate::theme::ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let text = tall_visual_table(200);
+        let (block, table) = parsed_table_pair(&text);
+        let mut state = TableUiState::default();
+        table::reset_layout_count();
+        let first = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            90.0,
+        );
+        let warm_layouts = table::layout_count();
+        assert!(warm_layouts > 200 * 3);
+
+        table::reset_layout_count();
+        let second = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            90.0,
+        );
+        let cached_layouts = table::layout_count();
+        assert!(cached_layouts > 0);
+        assert!(
+            cached_layouts <= 6 * 3,
+            "cached frame laid out {cached_layouts} cells for 201 rows"
+        );
+        assert!(cached_layouts < warm_layouts / 20);
+        assert_eq!(first.height, second.height);
+        assert_eq!(first.rect, second.rect);
+        assert!(second.height > 5000.0);
+        assert_eq!(table.rows.len(), 200);
+    }
+
+    #[test]
+    fn visual_table_tab_and_draft_edits_survive_virtualization() {
+        let ctx = test_context();
+        let theme = Theme::new(crate::theme::ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let text = "| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n";
+        let (block, table) = parsed_table_pair(text);
+        let mut state = TableUiState {
+            top_block: 0,
+            active_cell: Some((Some(0), 0)),
+            buffer: "one".to_string(),
+            original: "one".to_string(),
+            base_rev: 1,
+            focus_requested: true,
+            ..Default::default()
+        };
+        let out = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            200.0,
+        );
+        assert!(out.edits.is_empty());
+        assert_eq!(state.active_cell, Some((Some(0), 0)));
+        assert!(!state.focus_requested);
+        // Let egui apply the focus request and the editor's focus lock filter.
+        let out = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            200.0,
+        );
+        assert!(out.edits.is_empty());
+
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let out = show_frame(
+            &ctx, &theme, &typo, text, &block, &table, &mut state, input, 200.0,
+        );
+        assert!(out.edits.is_empty());
+        assert_eq!(state.active_cell, Some((Some(0), 1)));
+        assert_eq!(state.buffer, "two");
+        assert_eq!(state.original, "two");
+        assert_eq!(state.restore_selection, Some((3, 3)));
+
+        let _ = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            200.0,
+        );
+        state.buffer = "TWO".to_string();
+        let out = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            200.0,
+        );
+        assert_eq!(out.edits.len(), 1);
+        assert!(out.edits[0].apply_to_string(text).contains("| one | TWO |"));
+        assert_eq!(state.original, "TWO");
+    }
+
+    #[test]
+    fn offscreen_active_cell_keeps_draft_and_commits_edit() {
+        let ctx = test_context();
+        let theme = Theme::new(crate::theme::ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let text = tall_visual_table(200);
+        let (block, table) = parsed_table_pair(&text);
+        let original = text[table.rows[150].cells[0].content.clone()].to_string();
+        let mut state = TableUiState {
+            top_block: 0,
+            active_cell: Some((Some(150), 0)),
+            buffer: "draft at row 150".to_string(),
+            original,
+            base_rev: 1,
+            ..Default::default()
+        };
+        let out = show_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &text,
+            &block,
+            &table,
+            &mut state,
+            Default::default(),
+            80.0,
+        );
+        assert_eq!(state.active_cell, Some((Some(150), 0)));
+        assert_eq!(state.buffer, "draft at row 150");
+        assert_eq!(out.edits.len(), 1);
+        let applied = out.edits[0].apply_to_string(&text);
+        assert!(applied.contains("| draft at row 150 | beta 150 | gamma 150 |"));
+        assert_eq!(state.original, "draft at row 150");
     }
 }

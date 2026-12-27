@@ -20,6 +20,175 @@ fn open(text: &str) -> (OpenDoc, ParseService) {
 }
 
 #[test]
+fn split_code_edit_reuses_preview_while_parse_is_pending() {
+    use crate::theme::ResolvedTheme;
+    for theme in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+        check_split_code_edit(crate::theme::Theme::new(theme));
+    }
+}
+
+fn check_split_code_edit(theme: crate::theme::Theme) {
+    use crate::rich::{SearchHighlights, CODE_JOBS};
+    use crate::theme::TypographySettings;
+    let text = format!(
+        "```rust\nfn old() {{}}\n{}```\n\n{}",
+        "let x = 1;\n".repeat(1999),
+        "x".repeat(crate::doc::SYNC_PARSE_LIMIT)
+    );
+    let (mut doc, svc) = open(&text);
+    super::edit_state::start_code_edit(
+        &mut doc.visual.view.code_edit,
+        0,
+        &doc.parsed.blocks[0],
+        &text,
+        doc.doc.revision(),
+        Some(3),
+    );
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx);
+    let typo = TypographySettings::default();
+    let mut sync = SyncState::default();
+    let search = SearchHighlights::new(&[], 0, None, 0);
+    let mut frame = |doc: &mut OpenDoc, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.columns(2, |panes| {
+                super::view::show(
+                    &mut panes[0],
+                    &theme,
+                    &typo,
+                    doc,
+                    &mut sync,
+                    &svc,
+                    true,
+                    false,
+                );
+                crate::views::preview::show(
+                    &mut panes[1],
+                    &theme,
+                    &typo,
+                    doc,
+                    &mut sync,
+                    &svc,
+                    &search,
+                );
+            });
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("fn ") => {
+                    Some(t.galley.text().lines().next().unwrap().to_owned())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    CODE_JOBS.set(0);
+    assert_eq!(frame(&mut doc, vec![]), ["fn old() {}", "fn old() {}"]);
+    assert!(CODE_JOBS.get() > 0);
+    frame(&mut doc, vec![egui::Event::Text("new_".into())]);
+    assert!(!doc.parsed_is_current());
+    CODE_JOBS.set(0);
+    for _ in 0..3 {
+        assert_eq!(frame(&mut doc, vec![]), ["fn new_old() {}", "fn old() {}"]);
+    }
+    assert_eq!(
+        CODE_JOBS.get(),
+        0,
+        "unchanged Preview rebuilt its code layout"
+    );
+    assert!(doc.accept_parse(svc.receive_parse()));
+    assert_eq!(
+        frame(&mut doc, vec![]),
+        ["fn new_old() {}", "fn new_old() {}"]
+    );
+    frame(&mut doc, vec![egui::Event::Text("next_".into())]);
+    assert_eq!(
+        frame(&mut doc, vec![]),
+        ["fn new_next_old() {}", "fn new_old() {}"]
+    );
+    assert_eq!(
+        doc.doc.text(),
+        text.replacen("fn old", "fn new_next_old", 1)
+    );
+}
+
+#[test]
+fn code_card_click_inserts_at_clicked_line_after_blank_and_crlf() {
+    use crate::rich::{render_block, CodeCache, RenderCtx, RenderMode};
+    use crate::theme::{ResolvedTheme, Theme, TypographySettings};
+    let text = "```rust\r\ncafé\r\n\r\nabc\r\nlast\r\n```";
+    let parsed = liltmd_core::parse_markdown(text);
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx);
+    let theme = Theme::new(ResolvedTheme::Light);
+    let typo = TypographySettings::default();
+    let mut cache = CodeCache::new();
+    let mut code = None;
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.set_width(450.0);
+            if let Some(edit) = &mut code {
+                super::editor::render_code_editor(ui, &theme, &typo, edit, 450.0, &mut cache);
+                return;
+            }
+            let mut rt = RenderCtx {
+                theme: &theme,
+                typo: &typo,
+                mode: RenderMode::Visual,
+                column_width: 450.0,
+                code_cache: &mut cache,
+                quote: false,
+                show_markers: false,
+            };
+            let out = render_block(ui, &mut rt, text, &parsed.blocks[0]);
+            super::editor::handle_leaf_clicks(
+                ui, &theme, &typo, text, &parsed, 0, true, &out, &mut None, &mut code,
+            );
+        });
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let pos = frame(vec![])
+        .into_iter()
+        .find_map(|s| match s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("abc") => {
+                Some(t.pos + t.galley.rows[2].rect().right_center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap();
+    for pressed in [true, false] {
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]);
+    }
+    frame(vec![]);
+    frame(vec![egui::Event::Text("!".into())]);
+    assert_eq!(code.unwrap().buffer, "café\r\n\r\nabc!\r\nlast\r\n");
+}
+
+#[test]
 fn slash_removal_range_is_char_safe() {
     assert_eq!(slash_query_removal_range("/heading 2", 0), (0, 10));
     assert_eq!(slash_query_removal_range("Hello\n/quo", 6), (6, 10));

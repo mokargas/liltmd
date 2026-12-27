@@ -81,6 +81,60 @@ impl Default for Document {
     }
 }
 
+/// Cheap, isolated view of the document text for background work.
+///
+/// Cloning a `TextSnapshot` shares the rope's copy-on-write nodes, so handing
+/// text to a worker does not copy the document on the caller's thread.
+/// Materialize it on the worker with [`TextSnapshot::write_to`] or
+/// [`TextSnapshot::into_text`].
+#[derive(Clone)]
+pub struct TextSnapshot {
+    rope: Rope,
+}
+
+impl TextSnapshot {
+    pub fn from_text(text: &str) -> Self {
+        Self {
+            rope: Rope::from_str(text),
+        }
+    }
+
+    pub fn len_bytes(&self) -> usize {
+        self.rope.len_bytes()
+    }
+
+    /// Append the full snapshot text into existing storage without a new
+    /// allocation when capacity allows.
+    pub fn write_to(&self, out: &mut String) {
+        out.clear();
+        out.reserve(self.rope.len_bytes());
+        for chunk in self.rope.chunks() {
+            out.push_str(chunk);
+        }
+    }
+
+    pub fn into_text(self) -> String {
+        let mut out = String::new();
+        self.write_to(&mut out);
+        out
+    }
+
+    pub fn hash(&self) -> u64 {
+        hash_rope(&self.rope)
+    }
+}
+
+fn hash_rope(rope: &Rope) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for chunk in rope.chunks() {
+        for &b in chunk.as_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
 impl Document {
     pub fn new(text: &str) -> Self {
         let rope = Rope::from_str(text);
@@ -167,6 +221,18 @@ impl Document {
         }
     }
 
+    /// Cheap snapshot for background workers; does not copy the text.
+    pub fn text_snapshot(&self) -> TextSnapshot {
+        TextSnapshot {
+            rope: self.rope.clone(),
+        }
+    }
+
+    /// FNV-1a hash of the document bytes without materializing the text.
+    pub fn content_hash(&self) -> u64 {
+        hash_rope(&self.rope)
+    }
+
     pub fn slice(&self, start: usize, end: usize) -> String {
         let text = self.text();
         let s = clamp_offset(&text, start);
@@ -240,8 +306,7 @@ impl Document {
         if tx.edits.is_empty() {
             return Ok(self.revision);
         }
-        let before = self.rope.to_string();
-        let inverse = HistoryEntry::inverse_for(&before, &tx.edits);
+        let inverse = self.inverse_for(&tx.edits);
 
         // Apply from the end so earlier offsets stay valid.
         for edit in tx.edits.iter().rev() {
@@ -285,6 +350,27 @@ impl Document {
         }
 
         Ok(self.revision)
+    }
+
+    /// Compute inverse edits directly from the pre-edit rope. Only the
+    /// replaced ranges are copied, not the whole document.
+    fn inverse_for(&self, forward: &[TextEdit]) -> Vec<TextEdit> {
+        let mut inverse = Vec::with_capacity(forward.len());
+        let mut shift: isize = 0;
+        for edit in forward {
+            let new_start = (edit.start as isize + shift) as usize;
+            let new_end = new_start + edit.inserted_len();
+            let c0 = self.rope.byte_to_char(edit.start);
+            let c1 = self.rope.byte_to_char(edit.end);
+            let original = self.rope.slice(c0..c1).to_string();
+            inverse.push(TextEdit {
+                start: new_start,
+                end: new_end,
+                text: original,
+            });
+            shift += edit.delta();
+        }
+        inverse
     }
 
     /// Validate that every edit offset lies on a UTF-8 character boundary
@@ -656,5 +742,37 @@ mod tests {
         assert_eq!(doc.line(2), "third");
         assert_eq!(doc.line_start_byte(1), 7);
         assert_eq!(doc.line_of_byte(8), 1);
+    }
+
+    #[test]
+    fn text_snapshot_is_isolated_from_later_edits() {
+        let mut doc = Document::new("alpha\nβeta\n");
+        let original = doc.text();
+        let snapshot = doc.text_snapshot();
+        assert_eq!(snapshot.len_bytes(), doc.len_bytes());
+        assert_eq!(snapshot.hash(), fnv1a64(original.as_bytes()));
+        assert_eq!(doc.content_hash(), fnv1a64(original.as_bytes()));
+
+        apply_str(&mut doc, "insert", 5, 5, "!");
+        let edited = doc.text();
+        assert_eq!(snapshot.into_text(), original);
+        assert_eq!(doc.content_hash(), fnv1a64(edited.as_bytes()));
+        assert_eq!(doc.text_snapshot().into_text(), edited);
+    }
+
+    #[test]
+    fn inverse_for_matches_history_helper() {
+        let before = "αβγ\nsecond line 😀\nthird\n";
+        let second = before.find("second line").unwrap();
+        let edits = vec![
+            TextEdit::replace(0, "α".len(), "A"),
+            TextEdit::delete(second, second + "second".len()),
+            TextEdit::insert(before.len(), "tail"),
+        ];
+        let doc = Document::new(before);
+        assert_eq!(
+            doc.inverse_for(&edits),
+            HistoryEntry::inverse_for(before, &edits)
+        );
     }
 }

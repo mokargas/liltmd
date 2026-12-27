@@ -11,7 +11,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextFormat, Ui, Vec2,
 };
-use liltmd_core::highlight::{highlight_code, HighlightedLine, TokenKind};
+use liltmd_core::highlight::{CodeHighlighter, HighlightedLine, TokenKind};
 use liltmd_core::markdown::{Alignment, Block, BlockKind, CodeBlock, ParsedDoc, TableBlock};
 use liltmd_render::math::{show_math_in, MathStyle};
 use liltmd_render::mermaid::{show_mermaid, MermaidStyle};
@@ -19,6 +19,8 @@ use liltmd_render::mermaid::{show_mermaid, MermaidStyle};
 use crate::fonts;
 use crate::theme::{Theme, TypographySettings};
 use crate::widgets;
+
+pub(crate) mod table;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderMode {
@@ -1243,18 +1245,132 @@ pub trait LeafEditor {
     fn render(&mut self, ui: &mut Ui, block: &Block, content: &Range<usize>, width: f32) -> f32;
 }
 
-/// Cache of syntax-highlighted code lines shared by the views. Keyed by the
-/// fenced content byte range and a hash of the language info string, so
-/// unchanged code blocks keep their highlight across edits elsewhere.
-pub type CodeCache = HashMap<(usize, usize, u64), Arc<Vec<HighlightedLine>>>;
+/// Replace edits in the same slot rather than retaining every typed version.
+pub type CodeCache = HashMap<usize, CachedCode>;
 
-/// Cache key for a fenced code block.
-pub fn code_key(cb: &CodeBlock) -> (usize, usize, u64) {
-    (
-        cb.content.start,
-        cb.content.end,
-        liltmd_core::text::fnv1a64(cb.info.as_bytes()),
-    )
+#[derive(Clone, Debug)]
+pub struct CachedCode {
+    source: String,
+    info: String,
+    starts: Vec<usize>,
+    highlighter: CodeHighlighter,
+    checkpoint: Option<(usize, CodeHighlighter)>,
+    lines: Vec<HighlightedLine>,
+    generation: Arc<()>,
+}
+
+impl CachedCode {
+    fn new(source: &str, info: &str) -> Self {
+        let body = source.strip_suffix('\n').unwrap_or(source);
+        let starts = std::iter::once(0)
+            .chain(body.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Self {
+            source: source.to_owned(),
+            info: info.to_owned(),
+            starts,
+            highlighter: CodeHighlighter::new(info),
+            checkpoint: None,
+            lines: Vec::new(),
+            generation: Arc::new(()),
+        }
+    }
+
+    fn extend_to(&mut self, count: usize) {
+        let end = count.min(self.starts.len());
+        if self.lines.len() >= end {
+            return;
+        }
+        self.generation = Arc::new(());
+        for i in self.lines.len()..end {
+            if i > 0 && i % 64 == 0 {
+                self.checkpoint = Some((i, self.highlighter.clone()));
+            }
+            let next = self.starts.get(i + 1).copied().unwrap_or(self.source.len());
+            let raw = &self.source[self.starts[i]..next];
+            self.lines
+                .push(self.highlighter.line(raw.strip_suffix('\n').unwrap_or(raw)));
+        }
+    }
+
+    pub fn spans(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, TokenKind)> + '_ {
+        let first = self
+            .starts
+            .partition_point(|&b| b <= range.start)
+            .saturating_sub(1);
+        self.starts
+            .iter()
+            .zip(&self.lines)
+            .skip(first)
+            .take_while(move |(b, _)| **b < range.end)
+            .flat_map(|(&start, line)| {
+                line.iter().scan(start, |offset, span| {
+                    let start = *offset;
+                    *offset += span.text.len();
+                    Some((start..*offset, span.kind))
+                })
+            })
+    }
+}
+
+fn cached_code<'a>(
+    cache: &'a mut CodeCache,
+    slot: usize,
+    source: &str,
+    info: &str,
+) -> &'a mut CachedCode {
+    let entry = cache
+        .entry(slot)
+        .or_insert_with(|| CachedCode::new(source, info));
+    if entry.source != source || entry.info != info {
+        let mut next = CachedCode::new(source, info);
+        // Keep only the most recent batch boundary. Reuse it for typing near
+        // the end of a tall block only when all preceding bytes still match.
+        if let Some((i, state)) = entry.checkpoint.take() {
+            if entry.info == info && source.starts_with(&entry.source[..entry.starts[i]]) {
+                entry.lines.truncate(i);
+                next.lines = std::mem::take(&mut entry.lines);
+                next.highlighter = state;
+            }
+        }
+        *entry = next;
+    }
+    entry
+}
+
+pub fn source_code<'a>(
+    cache: &'a mut CodeCache,
+    text: &str,
+    cb: &CodeBlock,
+    end: usize,
+) -> &'a CachedCode {
+    let entry = cached_code(cache, cb.content.start, &text[cb.content.clone()], &cb.info);
+    entry.extend_to(
+        entry
+            .starts
+            .partition_point(|&b| b < end.saturating_sub(cb.content.start)),
+    );
+    entry
+}
+
+pub fn visible_code<'a>(
+    ui: &Ui,
+    cache: &'a mut CodeCache,
+    slot: usize,
+    source: &str,
+    info: &str,
+    line_height: f32,
+) -> &'a CachedCode {
+    let entry = cached_code(cache, slot, source, info);
+    // Wrapped lines only increase height. Round down the row advance to allow
+    // for pixel snapping and extend in batches rather than on every scroll tick.
+    let depth = ui.clip_rect().bottom() - ui.cursor().min.y;
+    let rows = (depth / (line_height - 1.0 / ui.pixels_per_point()).max(1.0)).ceil() as usize;
+    entry.extend_to(rows.saturating_add(2).div_ceil(64).saturating_mul(64));
+    entry
 }
 
 /// Fingerprint of everything that affects block heights (parsed model,
@@ -1565,7 +1681,11 @@ fn render_inline_block(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CODE_JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn build_code_job(
     text: &str,
     cb: &CodeBlock,
@@ -1575,6 +1695,8 @@ fn build_code_job(
     inner_w: f32,
     marks: Option<&SearchHighlights<'_>>,
 ) -> egui::text::LayoutJob {
+    #[cfg(test)]
+    CODE_JOBS.set(CODE_JOBS.get() + 1);
     let p = theme.palette;
     let mono_size = (typo.doc_font_size * 0.86).clamp(11.5, 16.0);
     let line_height = mono_size * 1.58;
@@ -1628,7 +1750,25 @@ fn build_code_job(
             src_offset += 1;
         }
     }
+    // Keep wrapping, scroll height and selection identical before the tail is styled.
+    if src_offset < content_end {
+        let mut tail = String::with_capacity(content_end - src_offset);
+        for raw in text[src_offset..content_end].split_terminator('\n') {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            tail.push('\n');
+            tail.push_str(if line.is_empty() { " " } else { line });
+        }
+        job.append(&tail, 0.0, format(p.text_primary, None));
+    }
     job
+}
+
+struct CodeLayout {
+    generation: Arc<()>,
+    font_probe: Arc<egui::Galley>,
+    syntax: crate::theme::SyntaxPalette,
+    primary: Color32,
+    galley: Arc<egui::Galley>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1649,25 +1789,58 @@ fn render_code_card(
     let pad_y = 12.0;
     let header_h = 26.0;
 
-    // Highlighted code lines (cached per content range + language).
-    let key = code_key(cb);
-    // Cheap Arc clone of the cached highlight; only missing entries are
-    // highlighted, and only for blocks that are actually being rendered.
-    let lines: Arc<Vec<HighlightedLine>> = match ctx.code_cache.get(&key) {
-        Some(cached) => Arc::clone(cached),
-        None => {
-            let code = &text[cb.content.clone()];
-            let highlighted = Arc::new(highlight_code(code, &cb.info));
-            ctx.code_cache.insert(key, Arc::clone(&highlighted));
-            highlighted
-        }
+    let code = if marks.is_some_and(|m| !m.is_empty()) {
+        source_code(ctx.code_cache, text, cb, cb.content.end)
+    } else {
+        visible_code(
+            ui,
+            ctx.code_cache,
+            cb.content.start,
+            &text[cb.content.clone()],
+            &cb.info,
+            line_height,
+        )
     };
-
     let inner_w = (width - pad_x * 2.0).max(80.0);
-    // Build a single LayoutJob for the whole code block so wrapping and
-    // selection behave consistently.
-    let job = build_code_job(text, cb, &lines, ctx.theme, ctx.typo, inner_w, marks);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let layout = || {
+        let job = build_code_job(text, cb, &code.lines, ctx.theme, ctx.typo, inner_w, marks);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let galley = if marks.is_some_and(|m| !m.is_empty()) {
+        layout()
+    } else {
+        // egui's own cache hashes the entire styled job. Keep the finished
+        // galley only across adjacent frames, with one slot per card and width.
+        type Layouts = egui::cache::FramePublisher<(usize, u32), Arc<CodeLayout>>;
+        let key = (cb.content.start, inner_w.to_bits());
+        // egui invalidates all its galleys on an atlas reset. A tiny job in
+        // the same font cache detects that reset, font size and DPI changes.
+        let font_probe = ui.painter().layout_no_wrap(
+            " ".into(),
+            FontId::new(mono_size, fonts::mono()),
+            p.text_primary,
+        );
+        let hit = ui.memory_mut(|m| m.caches.cache::<Layouts>().get(&key).cloned());
+        let entry = hit
+            .filter(|e| {
+                Arc::ptr_eq(&e.generation, &code.generation)
+                    && Arc::ptr_eq(&e.font_probe, &font_probe)
+                    && e.syntax == ctx.theme.syntax
+                    && e.primary == p.text_primary
+            })
+            .unwrap_or_else(|| {
+                Arc::new(CodeLayout {
+                    galley: layout(),
+                    generation: Arc::clone(&code.generation),
+                    font_probe,
+                    syntax: ctx.theme.syntax,
+                    primary: p.text_primary,
+                })
+            });
+        let galley = Arc::clone(&entry.galley);
+        ui.memory_mut(|m| m.caches.cache::<Layouts>().set(key, entry));
+        galley
+    };
     let content_h = galley.size().y.max(line_height);
     let card_h = header_h + content_h + pad_y * 2.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, card_h), Sense::click());
@@ -1744,12 +1917,13 @@ fn render_code_card(
         ],
         Stroke::new(1.0, p.code_border),
     );
+    let origin = Pos2::new(rect.left() + pad_x, rect.top() + header_h + pad_y);
     paint_card_text(
         ui,
         ctx,
         &painter,
-        Pos2::new(rect.left() + pad_x, rect.top() + header_h + pad_y),
-        galley,
+        origin,
+        Arc::clone(&galley),
         p.text_primary,
     );
 
@@ -1763,7 +1937,7 @@ fn render_code_card(
         out.leaves.push(LeafHit {
             block: block.clone(),
             rect,
-            galley: None,
+            galley: Some((origin, galley, cb.content.clone())),
         });
     }
     out
@@ -2073,171 +2247,93 @@ fn render_table(
     marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
-    let cols = table.column_count().max(1);
-    let pad_x = 10.0;
-    let pad_y = 7.0;
-    let header_base = InlineBase {
-        kind: match ctx.typo.doc_font {
-            crate::theme::DocFont::Serif => BaseKind::Serif,
-            crate::theme::DocFont::Sans => BaseKind::Sans,
-            crate::theme::DocFont::Mono => BaseKind::Mono,
-        },
-        size: ctx.typo.doc_font_size * 0.93,
-        color: p.text_primary,
-        bold: true,
-        italic: false,
-        line_height: 1.4,
-    };
-    let body_base = InlineBase {
-        bold: false,
-        ..header_base.clone()
-    };
-
-    struct CellLayout {
-        galley: Arc<egui::Galley>,
-        natural_w: f32,
-    }
-    let build_cells =
-        |ui: &Ui, row: &liltmd_core::markdown::TableRow, base: &InlineBase| -> Vec<CellLayout> {
-            let mut cells = Vec::with_capacity(cols);
-            for c in 0..cols {
-                let galley = match row.cells.get(c) {
-                    Some(cell) => inline_galley_with_marks(
-                        ui,
-                        text,
-                        &cell.content,
-                        ctx.theme,
-                        ctx.typo,
-                        base,
-                        f32::INFINITY,
-                        true,
-                        marks,
-                    ),
-                    None => ui.fonts_mut(|f| {
-                        f.layout_no_wrap(
-                            String::new(),
-                            FontId::new(base.size, fonts::ui()),
-                            p.text_primary,
-                        )
-                    }),
-                };
-                let natural_w = galley.size().x;
-                cells.push(CellLayout { galley, natural_w });
-            }
-            cells
-        };
-    let header_cells = build_cells(ui, &table.header, &header_base);
-    let mut body_rows: Vec<Vec<CellLayout>> = Vec::new();
-    for row in &table.rows {
-        body_rows.push(build_cells(ui, row, &body_base));
-    }
-
-    // Column widths: natural width with padding, then fit to available width.
-    let mut col_w = vec![60.0f32; cols];
-    for c in 0..cols {
-        let mut w = header_cells[c].natural_w;
-        for row in &body_rows {
-            w = w.max(row[c].natural_w);
-        }
-        col_w[c] = (w + pad_x * 2.0).max(56.0);
-    }
-    let total: f32 = col_w.iter().sum();
-    let target = width;
-    if total > target {
-        // Shrink columns proportionally to their excess above the minimum.
-        let min_w = 56.0;
-        let flexible: f32 = col_w.iter().map(|w| (w - min_w).max(0.0)).sum();
-        let need = (total - target).min(flexible);
-        if flexible > 0.0 {
-            for w in col_w.iter_mut() {
-                let flex = (*w - min_w).max(0.0);
-                *w -= need * (flex / flexible);
-            }
-        }
-    } else if total < target {
-        let extra = target - total;
-        let sum: f32 = col_w.iter().sum();
-        for w in col_w.iter_mut() {
-            *w += extra * (*w / sum.max(1.0));
-        }
-    }
+    let pad_x = table::PAD_X;
+    let (header_base, body_base) = table::table_bases(ctx.theme, ctx.typo);
+    let geometry = table::table_geometry(
+        ui,
+        text,
+        table,
+        width,
+        ctx.theme,
+        ctx.typo,
+        table::TableFlavor::Preview,
+    );
+    let col_w = &geometry.col_w;
 
     let start = ui.cursor().min;
     let (alloc_rect, _) = ui.allocate_exact_size(Vec2::new(width, 0.0), Sense::hover());
     let _ = alloc_rect;
-    // Layout rows manually.
-    let mut y = start.y;
     let mut out = BlockOutput::default();
     let row_x = start.x;
-    // Header
-    let header_h = header_cells
-        .iter()
-        .map(|c| c.galley.size().y)
-        .fold(0.0f32, f32::max)
-        + pad_y * 2.0;
-    let header_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(width, header_h));
+    let table_rect = Rect::from_min_max(
+        Pos2::new(row_x, start.y),
+        Pos2::new(row_x + width, start.y + geometry.total_height),
+    );
     let painter = ui.painter().with_clip_rect(ui.clip_rect());
-    painter.rect_filled(
-        Rect::from_min_max(
-            header_rect.min,
-            Pos2::new(header_rect.right(), header_rect.top() + 7.0),
-        ),
-        egui::CornerRadius {
-            nw: 6,
-            ne: 6,
-            sw: 0,
-            se: 0,
-        },
-        p.table_header,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(
-            Pos2::new(header_rect.left(), header_rect.top() + 7.0),
-            header_rect.max,
-        ),
-        egui::CornerRadius::ZERO,
-        p.table_header,
-    );
-    let mut x = row_x;
-    for c in 0..cols {
-        let cell = &header_cells[c];
-        let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
-        paint_table_cell(
-            ui,
-            ctx,
-            &painter,
-            Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_w[c], header_h)),
-            cell.galley.clone(),
-            align,
-            pad_x,
-        );
-        x += col_w[c];
-    }
-    painter.line_segment(
-        [
-            Pos2::new(row_x, header_rect.bottom() - 0.5),
-            Pos2::new(row_x + width, header_rect.bottom() - 0.5),
-        ],
-        Stroke::new(1.0, p.table_border),
-    );
-    y = header_rect.bottom();
+    let visible = geometry.visible_row_range(start.y, ui.clip_rect());
 
-    // Body rows
-    for row in &body_rows {
-        let row_h = row.iter().map(|c| c.galley.size().y).fold(0.0f32, f32::max) + pad_y * 2.0;
+    for row_idx in visible {
+        let y = start.y + geometry.row_top(row_idx);
+        let row_h = geometry.row_height(row_idx);
+        let (row, base) = if row_idx == 0 {
+            (&table.header, &header_base)
+        } else {
+            let Some(row) = table.rows.get(row_idx - 1) else {
+                break;
+            };
+            (row, &body_base)
+        };
+        if row_idx == 0 {
+            let header_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(width, row_h));
+            painter.rect_filled(
+                Rect::from_min_max(
+                    header_rect.min,
+                    Pos2::new(header_rect.right(), header_rect.top() + 7.0),
+                ),
+                egui::CornerRadius {
+                    nw: 6,
+                    ne: 6,
+                    sw: 0,
+                    se: 0,
+                },
+                p.table_header,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(header_rect.left(), header_rect.top() + 7.0),
+                    header_rect.max,
+                ),
+                egui::CornerRadius::ZERO,
+                p.table_header,
+            );
+        }
         let mut x = row_x;
-        for c in 0..cols {
+        for (c, &col_width) in col_w.iter().enumerate() {
+            let galley = match row.cells.get(c) {
+                Some(cell) => table::layout_cell_galley_with_marks(
+                    ui,
+                    text,
+                    &cell.content,
+                    ctx.theme,
+                    ctx.typo,
+                    base,
+                    f32::INFINITY,
+                    true,
+                    marks,
+                ),
+                None => table::layout_empty_cell_galley(ui, base, ctx.theme),
+            };
             let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
             paint_table_cell(
                 ui,
                 ctx,
                 &painter,
-                Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_w[c], row_h)),
-                row[c].galley.clone(),
+                Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_width, row_h)),
+                galley,
                 align,
                 pad_x,
             );
-            x += col_w[c];
+            x += col_width;
         }
         painter.line_segment(
             [
@@ -2246,9 +2342,7 @@ fn render_table(
             ],
             Stroke::new(1.0, p.table_border),
         );
-        y += row_h;
     }
-    let table_rect = Rect::from_min_max(Pos2::new(row_x, start.y), Pos2::new(row_x + width, y));
     // Outer border on top of everything.
     ui.painter().rect_stroke(
         table_rect,
@@ -2768,6 +2862,113 @@ mod tests {
     }
 
     #[test]
+    fn tall_card_defers_offscreen_tokens_but_keeps_all_text() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let body = "let value = 42;\r\n\r\n".repeat(300);
+        let text = format!("```rust\r\n{body}fn last() {{}}\r\n```\r\n");
+        let parsed = liltmd_core::parse_markdown(&text);
+        let mut cache = CodeCache::new();
+        let mut paint = |depth: f32| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(450.0);
+                ui.set_clip_rect(Rect::from_min_size(
+                    ui.cursor().min,
+                    Vec2::new(450.0, depth),
+                ));
+                let mut rt = RenderCtx {
+                    theme: &theme,
+                    typo: &typo,
+                    mode: RenderMode::Preview,
+                    column_width: 450.0,
+                    code_cache: &mut cache,
+                    quote: false,
+                    show_markers: false,
+                };
+                render_block(ui, &mut rt, &text, &parsed.blocks[0]);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("fn last") => Some(t.galley),
+                    _ => None,
+                })
+                .expect("selection covers the entire card")
+        };
+        let first = paint(240.0);
+        let full = paint(20000.0);
+        assert_eq!(first.text(), full.text());
+        assert_eq!(first.size(), full.size());
+        assert_eq!(first.job.sections[0], full.job.sections[0]);
+        assert!(first.job.sections.len() < full.job.sections.len() / 2);
+    }
+
+    #[test]
+    fn code_card_reuses_layout_without_stale_text_or_styles() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let mut cache = CodeCache::new();
+        let light = Theme::new(ResolvedTheme::Light);
+        let dark = Theme::new(ResolvedTheme::Dark);
+        let typo = TypographySettings::default();
+        let mut paint = |name: &str, theme: &Theme, width: f32, search: bool| {
+            let text = format!("```rust\nfn {name}() {{ let value = 42; }}\n```\n");
+            let parsed = liltmd_core::parse_markdown(&text);
+            let start = text.find(name).unwrap();
+            let range = start..start + name.len();
+            let marks = SearchHighlights::new(std::slice::from_ref(&range), 0, Some(1), 0);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                let mut rt = RenderCtx {
+                    theme,
+                    typo: &typo,
+                    mode: RenderMode::Preview,
+                    column_width: width,
+                    code_cache: &mut cache,
+                    quote: false,
+                    show_markers: false,
+                };
+                render_block_with_marks(
+                    ui,
+                    &mut rt,
+                    &text,
+                    &parsed.blocks[0],
+                    search.then_some(&marks),
+                );
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("fn ") => Some(t.galley),
+                    _ => None,
+                })
+                .expect("painted code")
+        };
+        assert!(paint("old", &light, 500.0, false).text().contains("old"));
+        let edited = paint("new", &light, 500.0, false);
+        assert!(edited.text().contains("new"), "{}", edited.text());
+        CODE_JOBS.set(0);
+        let warm = paint("new", &light, 500.0, false);
+        assert_eq!(warm.text(), edited.text());
+        assert_eq!(CODE_JOBS.get(), 0);
+        let themed = paint("new", &dark, 500.0, false);
+        assert_ne!(
+            themed.job.sections[0].format.color,
+            warm.job.sections[0].format.color
+        );
+        let narrow = paint("new", &dark, 120.0, false);
+        assert!(narrow.rows.len() > themed.rows.len());
+        let marked = paint("new", &dark, 120.0, true);
+        assert_eq!(marked_text(&marked.job, dark.palette.accent), "new");
+        let clear = paint("new", &dark, 120.0, false);
+        assert!(marked_text(&clear.job, dark.palette.accent).is_empty());
+    }
+
+    #[test]
     fn code_job_marks_map_across_crlf_and_unicode() {
         let text = "```rust\r\nfn main() {\r\n    let café = 1;\r\n}\r\n```\r\n";
         let parsed = liltmd_core::parse_markdown(text);
@@ -2780,7 +2981,7 @@ mod tests {
             })
             .expect("code block");
         let cafe = text.find("café").unwrap();
-        let lines = highlight_code(&text[cb.content.clone()], &cb.info);
+        let lines = liltmd_core::highlight::highlight_code(&text[cb.content.clone()], &cb.info);
         let theme = Theme::new(ResolvedTheme::Dark);
         let typo = TypographySettings::default();
         let cafe_range = cafe..cafe + "café".len();

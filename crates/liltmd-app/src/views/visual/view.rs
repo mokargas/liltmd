@@ -246,6 +246,7 @@ pub fn show(
     }
 
     let mut code_cache = std::mem::take(&mut view.code_cache);
+    crate::rich::trim_code_cache(&mut code_cache, parsed.blocks.len());
     let mut height_cache = std::mem::take(&mut view.height_cache);
     let mut table_state = std::mem::take(&mut view.table);
     let mut active_edit_slot = view.active_edit.take();
@@ -399,7 +400,7 @@ pub fn show(
                         }
                     } else if code_editing_here {
                         let edit = code_edit_slot.as_mut().unwrap();
-                        let (h, rect) = render_code_editor(ui, theme, typography, edit, col_width);
+                        let (h, rect) = render_code_editor(ui, theme, typography, edit, col_width, &mut code_cache);
                         code_rect_this_frame = Some(rect);
                         block_out.rect = rect;
                         block_out.height = h;

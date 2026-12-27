@@ -233,66 +233,64 @@ fn push_span(spans: &mut HighlightedLine, text: &str, kind: TokenKind) {
 /// plain lines.
 pub fn highlight_code(code: &str, lang: &str) -> Vec<HighlightedLine> {
     let body = code.strip_suffix('\n').unwrap_or(code);
-    let body = body.strip_suffix('\r').unwrap_or(body);
-    let lines: Vec<&str> = body.split('\n').collect();
-    let Some(syntax) = resolve_language(lang) else {
-        return lines
-            .into_iter()
-            .map(|line| {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                if line.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![TokenSpan {
-                        text: line.to_string(),
-                        kind: TokenKind::Plain,
-                    }]
-                }
-            })
-            .collect();
-    };
-    highlight_lines(&lines, syntax)
+    let mut highlighter = CodeHighlighter::new(lang);
+    body.split('\n')
+        .map(|line| highlighter.line(line))
+        .collect()
 }
 
-fn highlight_lines(lines: &[&str], syntax: &SyntaxReference) -> Vec<HighlightedLine> {
-    let set = syntax_set();
-    let mut state = ParseState::new(syntax);
-    let mut out = Vec::with_capacity(lines.len());
-    for raw_line in lines {
+/// Consume consecutive physical lines of one block, retaining multiline syntax
+/// context across batches. Start a new highlighter if the prefix changes.
+#[derive(Clone, Debug)]
+pub struct CodeHighlighter {
+    state: Option<ParseState>,
+    stack: ScopeStack,
+}
+
+impl CodeHighlighter {
+    pub fn new(lang: &str) -> Self {
+        Self {
+            state: resolve_language(lang).map(ParseState::new),
+            stack: ScopeStack::new(),
+        }
+    }
+
+    /// `raw_line` excludes the LF. A CR from a CRLF pair is optional.
+    pub fn line(&mut self, raw_line: &str) -> HighlightedLine {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let plain = || {
+            let mut spans = Vec::new();
+            push_span(&mut spans, line, TokenKind::Plain);
+            spans
+        };
+        let Some(state) = &mut self.state else {
+            return plain();
+        };
         let mut with_nl = String::with_capacity(line.len() + 1);
         with_nl.push_str(line);
         with_nl.push('\n');
-        let ops = match state.parse_line(&with_nl, set) {
-            Ok(ops) => ops,
-            Err(_) => {
-                out.push(vec![TokenSpan {
-                    text: line.to_string(),
-                    kind: TokenKind::Plain,
-                }]);
-                continue;
-            }
+        let Ok(ops) = state.parse_line(&with_nl, syntax_set()) else {
+            return plain();
         };
-        let mut stack = ScopeStack::new();
+        let stack = &mut self.stack;
         let mut spans: HighlightedLine = Vec::new();
         let mut last = 0usize;
         for (idx, op) in ops {
             let idx = idx.min(line.len());
             if idx > last {
-                push_span(&mut spans, &line[last..idx], classify(&stack));
+                push_span(&mut spans, &line[last..idx], classify(stack));
                 last = idx;
             }
             if stack.apply(&op).is_err() {
                 // Recover from unbalanced scope ops rather than losing text.
-                stack = ScopeStack::new();
+                *stack = ScopeStack::new();
             }
         }
         if last < line.len() {
-            push_span(&mut spans, &line[last..], classify(&stack));
+            push_span(&mut spans, &line[last..], classify(stack));
         }
-        out.push(spans);
+        spans
     }
-    out
 }
 
 #[cfg(test)]
@@ -304,6 +302,16 @@ mod tests {
             .iter()
             .flat_map(|l| l.iter().map(|s| (s.text.clone(), s.kind)))
             .collect()
+    }
+
+    #[test]
+    fn resumed_lines_keep_comment_scope_until_the_closing_delimiter() {
+        let mut h = CodeHighlighter::new("rust");
+        h.line("/* open\r");
+        h.line("");
+        assert_eq!(h.line("let n = 1;")[0].kind, TokenKind::Comment);
+        h.line("*/");
+        assert_eq!(h.line("fn next() {}")[0].kind, TokenKind::Keyword);
     }
 
     #[test]

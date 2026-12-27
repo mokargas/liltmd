@@ -34,6 +34,8 @@ pub struct InlineEdit {
 
 #[derive(Clone)]
 pub struct CodeEdit {
+    /// The last parsed version of this block while Preview trails the editor.
+    pub pending_preview: crate::rich::CodeCache,
     pub top_block: usize,
     pub block: Block,
     pub content: Range<usize>,
@@ -41,6 +43,7 @@ pub struct CodeEdit {
     pub original: String,
     pub base_rev: u64,
     pub focus_requested: bool,
+    pub pending_cursor: Option<usize>,
     pub is_math: bool,
     pub close: bool,
     pub editor_rect: Option<Rect>,
@@ -574,6 +577,7 @@ pub(super) fn start_code_edit(
     block: &Block,
     text: &str,
     revision: u64,
+    pending_cursor: Option<usize>,
 ) {
     let (content, is_math) = match &block.kind {
         BlockKind::CodeBlock(cb) => (cb.content.clone(), false),
@@ -582,6 +586,7 @@ pub(super) fn start_code_edit(
     };
     let buffer = text.get(content.clone()).unwrap_or("").to_string();
     *slot = Some(CodeEdit {
+        pending_preview: HashMap::new(),
         top_block,
         block: block.clone(),
         content,
@@ -589,6 +594,7 @@ pub(super) fn start_code_edit(
         buffer,
         base_rev: revision,
         focus_requested: true,
+        pending_cursor,
         is_math,
         close: false,
         editor_rect: None,
@@ -779,29 +785,17 @@ pub(super) fn reopen_edit_at_block(doc: &mut OpenDoc, top_block: usize, caret_ch
 /// type immediately (the "/code" + Enter flow). Stored on the document's view
 /// state and carried into the frame slot by the slash handler.
 pub(super) fn open_code_or_math_editor(doc: &mut OpenDoc, block_index: usize) {
-    let parsed = doc.parsed.clone();
-    let Some(b) = parsed.blocks.get(block_index).cloned() else {
+    let Some(b) = doc.parsed.blocks.get(block_index) else {
         return;
     };
-    let (content, is_math) = match &b.kind {
-        BlockKind::CodeBlock(cb) if !cb.info.eq_ignore_ascii_case("mermaid") => {
-            (cb.content.clone(), false)
-        }
-        BlockKind::MathBlock { content, .. } => (content.clone(), true),
-        _ => return,
-    };
-    let text = doc.doc.text();
-    let buffer = text.get(content.clone()).unwrap_or("").to_string();
-    doc.visual.view.code_edit = Some(CodeEdit {
-        top_block: block_index,
-        block: b,
-        content,
-        original: buffer.clone(),
-        buffer,
-        base_rev: doc.doc.revision(),
-        focus_requested: true,
-        is_math,
-        close: false,
-        editor_rect: None,
-    });
+    if matches!(leaf_action(b), LeafAction::Code { .. }) {
+        start_code_edit(
+            &mut doc.visual.view.code_edit,
+            block_index,
+            b,
+            &doc.doc.text(),
+            doc.doc.revision(),
+            None,
+        );
+    }
 }

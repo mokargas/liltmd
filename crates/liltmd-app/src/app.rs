@@ -923,6 +923,19 @@ impl LiltMdApp {
         }
     }
 
+    /// Current document text for search. Reuse the parsed snapshot when it
+    /// matches the current revision; only materialize from the rope while a
+    /// background parse is still pending.
+    fn search_text(doc: &OpenDoc) -> std::borrow::Cow<'_, str> {
+        if doc.parsed_is_current() {
+            std::borrow::Cow::Borrowed(doc.parsed_text.as_str())
+        } else {
+            let mut text = String::new();
+            doc.doc.write_to(&mut text);
+            std::borrow::Cow::Owned(text)
+        }
+    }
+
     pub fn refresh_search(&mut self) {
         let Some(doc) = self.docs.get(self.active) else {
             self.search.matches.clear();
@@ -945,9 +958,11 @@ impl LiltMdApp {
             self.search.active = 0;
             return;
         }
-        let mut text = String::new();
-        doc.doc.write_to(&mut text);
-        match search::find_matches(&text, &q) {
+        let found = {
+            let text = Self::search_text(doc);
+            search::find_matches(&text, &q)
+        };
+        match found {
             Ok(matches) => {
                 self.search.matches = matches;
                 self.search.error = None;
@@ -1000,11 +1015,15 @@ impl LiltMdApp {
         let Some(range) = self.search.matches.get(self.search.active).cloned() else {
             return;
         };
-        let mut text = String::new();
-        doc.doc.write_to(&mut text);
+        let original = doc.doc.slice_fast(range.start, range.end);
         let q = self.search.query();
-        let new_text = search::replacement_for(&text, &range, &q, &self.search.replacement);
-        if text[range.clone()] != new_text {
+        let new_text = search::replacement_for(
+            &original,
+            &(0..original.len()),
+            &q,
+            &self.search.replacement,
+        );
+        if original != new_text {
             let tx = Transaction::replace("Replace", range.start, range.end, new_text);
             self.apply_tx(tx);
             self.search.dirty = true;
@@ -1027,10 +1046,12 @@ impl LiltMdApp {
         let Some(doc) = self.docs.get(self.active) else {
             return;
         };
-        let mut text = String::new();
-        doc.doc.write_to(&mut text);
         let q = self.search.query();
-        match search::replace_all(&text, &q, &self.search.replacement) {
+        let replaced = {
+            let text = Self::search_text(doc);
+            search::replace_all(&text, &q, &self.search.replacement)
+        };
+        match replaced {
             Ok(Some(tx)) => {
                 let count = tx.edits.len();
                 if self.apply_tx(tx) {
@@ -1117,10 +1138,11 @@ impl LiltMdApp {
                 && rev != doc.last_snapshot_rev
                 && now.saturating_sub(doc.last_snapshot_ms) >= 1200
             {
-                let snap = doc.make_snapshot();
-                // Serialized and written on the `liltmd-snapshots` worker; the UI
-                // thread only builds the snapshot value and queues it.
-                self.snapshots.request(snap);
+                let snap = doc.make_snapshot_request();
+                // The UI thread only captures metadata and a cheap text
+                // snapshot; materialization, JSON serialization and writing
+                // happen on the `liltmd-snapshots` worker.
+                self.snapshots.request_pending(snap);
                 doc.last_snapshot_ms = now;
                 doc.last_snapshot_rev = rev;
             }
@@ -1915,6 +1937,45 @@ fn preview_preserves_history_and_blocks_edits() {
     app.apply_preset("Default");
     app.redo();
     assert_eq!(app.docs[0].doc.text(), "text!");
+}
+
+#[test]
+fn search_uses_current_text_while_large_parse_is_pending() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    let text = "needle\n\n".repeat(60_000);
+    app.docs.push(OpenDoc::new_untitled(&text));
+    app.search.query = "needle".into();
+    app.search.dirty = true;
+    app.refresh_search();
+    let before = app.search.matches.len();
+    assert_eq!(before, 60_000);
+
+    let at = app.docs[0].doc.len_bytes();
+    assert!(app.apply_tx(Transaction::insert("Typing", at, " needle")));
+    assert!(app.docs[0].parse_pending);
+    assert!(!app.docs[0].parsed_is_current());
+    app.search.dirty = true;
+    app.refresh_search();
+    assert_eq!(app.search.matches.len(), before + 1);
+    assert_eq!(app.search.matches.last().unwrap().start, at + 1);
+}
+
+#[test]
+fn replace_current_handles_regex_captures_on_match_slice() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.docs.push(OpenDoc::new_untitled("foo123 bar45"));
+    app.search.query = r"([a-z]+)(\d+)".into();
+    app.search.regex = true;
+    app.search.replacement = "$2-$1".into();
+    app.search.active = 1;
+    app.refresh_search();
+    assert_eq!(app.search.matches.len(), 2);
+    app.replace_current();
+    assert_eq!(app.docs[0].doc.text(), "foo123 45-bar");
 }
 
 #[test]

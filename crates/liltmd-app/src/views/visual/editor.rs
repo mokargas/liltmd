@@ -6,7 +6,6 @@ use eframe::egui::{
     Stroke, TextFormat, Ui, Vec2,
 };
 use liltmd_core::edit as edit_ops;
-use liltmd_core::highlight::highlight_code;
 use liltmd_core::markdown::{Block, BlockKind, ParsedDoc};
 
 use crate::doc::{OpenDoc, ParseService};
@@ -289,6 +288,7 @@ pub(super) fn render_code_editor(
     typography: &TypographySettings,
     edit: &mut CodeEdit,
     width: f32,
+    cache: &mut rich::CodeCache,
 ) -> (f32, Rect) {
     let p = &theme.palette;
     let mono_size = (typography.doc_font_size * 0.86).clamp(11.5, 16.0);
@@ -301,74 +301,51 @@ pub(super) fn render_code_editor(
     let edit_id = Id::new(("liltmd-code-edit", edit.content.start));
     let ctx = ui.ctx().clone();
     if edit.focus_requested {
-        if let Some(mut st) = egui::TextEdit::load_state(&ctx, edit_id) {
-            st.cursor
-                .set_char_range(Some(egui::text_selection::CCursorRange::one(CCursor::new(
-                    edit.buffer.chars().count(),
-                ))));
-            st.store(&ctx, edit_id);
-        }
+        let cursor = edit
+            .pending_cursor
+            .take()
+            .unwrap_or_else(|| edit.buffer.chars().count());
+        let mut st = egui::TextEdit::load_state(&ctx, edit_id).unwrap_or_default();
+        st.cursor
+            .set_char_range(Some(egui::text_selection::CCursorRange::one(CCursor::new(
+                cursor,
+            ))));
+        st.store(&ctx, edit_id);
+        ui.memory_mut(|m| m.request_focus(edit_id));
+        edit.focus_requested = false;
     }
     let is_math = edit.is_math;
-    let mut layouter =
-        |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| -> Arc<egui::Galley> {
-            let text = buf.as_str();
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = wrap_width;
-            if is_math {
-                job.append(
-                    text,
-                    0.0,
-                    TextFormat {
-                        font_id: FontId::new(mono_size, fonts::mono()),
-                        color: p.text_primary,
-                        line_height: Some(mono_size * 1.58),
-                        ..Default::default()
-                    },
-                );
-            } else {
-                let lines = highlight_code(text, &lang);
-                for (i, line) in lines.iter().enumerate() {
-                    if i > 0 {
-                        job.append(
-                            "\n",
-                            0.0,
-                            TextFormat {
-                                font_id: FontId::new(mono_size, fonts::mono()),
-                                color: p.text_primary,
-                                line_height: Some(mono_size * 1.58),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    if line.is_empty() {
-                        job.append(
-                            " ",
-                            0.0,
-                            TextFormat {
-                                font_id: FontId::new(mono_size, fonts::mono()),
-                                color: p.text_primary,
-                                line_height: Some(mono_size * 1.58),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    for span in line {
-                        job.append(
-                            &span.text,
-                            0.0,
-                            TextFormat {
-                                font_id: FontId::new(mono_size, fonts::mono()),
-                                color: theme.syntax.color(span.kind),
-                                line_height: Some(mono_size * 1.58),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                }
-            }
-            ui.fonts_mut(|f| f.layout_job(job))
+    let mut layouter = |ui: &Ui,
+                        buf: &dyn egui::TextBuffer,
+                        wrap_width: f32|
+     -> Arc<egui::Galley> {
+        let text = buf.as_str();
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = wrap_width;
+        let format = |color| TextFormat {
+            font_id: FontId::new(mono_size, fonts::mono()),
+            color,
+            line_height: Some(mono_size * 1.58),
+            ..Default::default()
         };
+        // TextEdit cursor indices refer to the literal buffer, including blank lines.
+        let mut cursor = 0;
+        if !is_math {
+            let code =
+                rich::visible_code(ui, cache, edit.content.start, text, &lang, mono_size * 1.58);
+            for (range, kind) in code.spans(0..text.len()) {
+                if cursor < range.start {
+                    job.append(&text[cursor..range.start], 0.0, format(p.text_primary));
+                }
+                cursor = range.end;
+                job.append(&text[range], 0.0, format(theme.syntax.color(kind)));
+            }
+        }
+        if cursor < text.len() || text.is_empty() {
+            job.append(&text[cursor..], 0.0, format(p.text_primary));
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
     let inner = egui::Frame::new()
         .fill(p.code_bg)
         .stroke(Stroke::new(1.0, p.accent))
@@ -392,10 +369,6 @@ pub(super) fn render_code_editor(
                 .lock_focus(true)
                 .layouter(&mut layouter)
                 .show(ui);
-            if edit.focus_requested {
-                out.response.request_focus();
-                edit.focus_requested = false;
-            }
             out.galley.size().y.max(mono_size * 1.58)
         });
     let rect = inner.response.rect;
@@ -543,6 +516,22 @@ pub(super) fn handle_inline_enter(
     }
 }
 
+// Cards show one space for blank lines and a single LF for CRLF. TextEdit
+// counts the literal characters instead. Translate only on activation.
+fn code_cursor(source: &str, mut rendered: usize) -> usize {
+    let mut offset = 0;
+    for raw in source.split_inclusive('\n') {
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let len = line.strip_suffix('\r').unwrap_or(line).chars().count();
+        if rendered <= len.max(1) {
+            return offset + rendered.min(len);
+        }
+        rendered -= len.max(1) + 1;
+        offset += raw.chars().count();
+    }
+    offset
+}
+
 /// Turn a click on a rendered leaf into an inline or code edit on that block.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_leaf_clicks(
@@ -588,7 +577,9 @@ pub(super) fn handle_leaf_clicks(
                 let local = pointer - *pos;
                 let rendered_idx = galley.cursor_from_pos(local).index.0;
                 let len = content.end.saturating_sub(content.start).min(text.len());
-                if typography.show_markers {
+                if matches!(hit.block.kind, BlockKind::CodeBlock(_)) {
+                    Some(code_cursor(&text[content.clone()], rendered_idx))
+                } else if typography.show_markers {
                     Some(rendered_idx.min(len))
                 } else {
                     let base = rich::InlineBase::body(theme, typography, false);
@@ -632,7 +623,7 @@ pub(super) fn handle_leaf_clicks(
                     }
                 }
                 LeafAction::Code { .. } => {
-                    start_code_edit(code_edit_slot, top_idx, &leaf, text, revision);
+                    start_code_edit(code_edit_slot, top_idx, &leaf, text, revision, cursor_char);
                 }
                 LeafAction::None => {}
             }

@@ -81,8 +81,15 @@ pub fn show(
     let text = std::sync::Arc::clone(&doc.parsed_text);
     let mut height_cache = std::mem::take(&mut doc.preview.height_cache);
     let mut code_cache = std::mem::take(&mut doc.visual.view.code_cache);
+    crate::rich::trim_code_cache(&mut code_cache, parsed.blocks.len());
     let mut positions: Vec<(usize, f32, f32)> = Vec::with_capacity(parsed.blocks.len());
     let marks = active_marks(search, doc.doc.id, rev);
+    let mut pending_edit = doc
+        .visual
+        .view
+        .code_edit
+        .as_mut()
+        .filter(|edit| edit.base_rev != rev && !edit.is_math);
 
     let output = scroll.show(ui, |ui| {
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg_editor);
@@ -116,6 +123,12 @@ pub fn show(
                     let visible = top + est >= scroll_top - overscan
                         && top <= scroll_top + viewport_h + overscan;
                     if visible {
+                        // The live buffer and the older parsed block share a byte offset,
+                        // but must not evict each other's highlighting on every frame.
+                        let cache = match &mut pending_edit {
+                            Some(edit) if edit.top_block == i => &mut edit.pending_preview,
+                            _ => &mut code_cache,
+                        };
                         let h = render_preview_block(
                             ui,
                             theme,
@@ -123,7 +136,7 @@ pub fn show(
                             &text,
                             block,
                             col_width,
-                            &mut code_cache,
+                            cache,
                             doc.doc.path.as_deref(),
                             marks,
                         );
