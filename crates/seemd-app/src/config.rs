@@ -236,9 +236,11 @@ mod tests {
             cfg.touch_recent(Path::new(&format!("/tmp/{i}.md")));
         }
         assert_eq!(cfg.recent_files.len(), MAX_RECENT_FILES);
-        cfg.touch_recent(Path::new("/tmp/19.md"));
-        assert_eq!(cfg.recent_files.len(), MAX_RECENT_FILES);
-        assert_eq!(cfg.recent_files[0], PathBuf::from("/tmp/19.md"));
+        assert!(!cfg.recent_files.contains(&PathBuf::from("/tmp/0.md")));
+        let mut expected = cfg.recent_files.clone();
+        expected.swap(0, 1);
+        cfg.touch_recent(Path::new("/tmp/18.md"));
+        assert_eq!(cfg.recent_files, expected);
     }
 
     #[test]

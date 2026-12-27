@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -119,12 +120,27 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        RichText::new(tab.title())
-            .font(FontId::new(fonts::fs(12.5), fonts::ui_medium()))
+        let title = if *tab == Pane::Find && !self.app.can_edit() {
+            "Find"
+        } else {
+            tab.title()
+        };
+        let mut text = RichText::new(title);
+        if self.app.active_view == Some(*tab) {
+            text = text.color(self.app.theme.palette.accent_text);
+        }
+        text.font(FontId::new(fonts::fs(12.5), fonts::ui_medium()))
             .into()
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
+        if tab.is_document_view() {
+            ui.interact(
+                ui.max_rect(),
+                Id::new(("pane-body", *tab)),
+                egui::Sense::hover(),
+            );
+        }
         self.app.show_pane(ui, *tab);
     }
 
@@ -156,6 +172,8 @@ pub struct SeemdApp {
     pub docs: Vec<OpenDoc>,
     pub active: usize,
     pub dock: DockState<Pane>,
+    // DockArea temporarily owns the dock while it renders the panes.
+    pub active_view: Option<Pane>,
     pub sync: SyncState,
     pub parse_service: ParseService,
     pub snapshots: SnapshotService,
@@ -165,6 +183,7 @@ pub struct SeemdApp {
     pub toolbar_visible: bool,
     pub status_bar_visible: bool,
     pub focus_mode: bool,
+    pub(crate) focus_cue: Option<(Pane, f64)>,
     pub settings_open: bool,
     pub about_open: bool,
     pub shortcuts_open: bool,
@@ -180,6 +199,7 @@ pub struct SeemdApp {
     pub last_external_poll_ms: u64,
     pub startup_done: bool,
     pub last_theme_resolved: Option<ResolvedTheme>,
+    source_atlas_probe: Option<Arc<egui::Galley>>,
     pub last_doc_id: Option<u64>,
     pub pending_sidebar_focus: bool,
     pub bench_edits_started: bool,
@@ -204,10 +224,6 @@ impl SeemdApp {
     ) -> Self {
         fonts::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        let resolved = resolve_theme(&cc.egui_ctx, cfg.theme);
-        let theme = Theme::new(resolved);
-        theme.apply_global(&cc.egui_ctx, &cfg.typography);
-
         let auto = automation;
         if let Some(a) = &auto {
             if let Some(t) = a.theme {
@@ -227,6 +243,8 @@ impl SeemdApp {
             }
         }
 
+        let theme = Theme::new(resolve_theme(&cc.egui_ctx, cfg.theme));
+        theme.apply_global(&cc.egui_ctx, &cfg.typography);
         let recovery = RecoveryStore::new(paths.recovery_dir.clone());
         let (custom_themes, theme_load_errors) = themes::load_custom_themes(&paths.themes_dir);
         let parse_service = ParseService::start();
@@ -245,6 +263,7 @@ impl SeemdApp {
             theme_load_errors,
             docs: Vec::new(),
             active: 0,
+            active_view: workspace::document_view(&dock, None),
             dock,
             sync: SyncState::default(),
             parse_service,
@@ -259,6 +278,7 @@ impl SeemdApp {
             toolbar_visible: chrome.toolbar_visible,
             status_bar_visible: chrome.status_bar_visible,
             focus_mode: false,
+            focus_cue: None,
             settings_open: false,
             about_open: false,
             shortcuts_open: false,
@@ -274,6 +294,7 @@ impl SeemdApp {
             last_external_poll_ms: 0,
             startup_done: false,
             last_theme_resolved: None,
+            source_atlas_probe: None,
             last_doc_id: None,
             pending_sidebar_focus: false,
             bench_edits_started: false,
@@ -358,6 +379,7 @@ impl SeemdApp {
         theme.chrome_scale = Theme::density_factor(self.cfg.toolbar_density);
         self.theme = theme;
         self.theme.apply_global(ctx, &self.cfg.typography);
+        self.source_atlas_probe = None;
         if self.cfg.reduce_motion {
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
         }
@@ -434,6 +456,9 @@ impl SeemdApp {
     }
 
     pub fn save_config(&mut self, ctx: &egui::Context) {
+        if self.automation.is_some() {
+            return;
+        }
         // Persist window geometry.
         if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
             self.cfg.window.width = rect.width();
@@ -474,8 +499,8 @@ impl SeemdApp {
         self.active = self.docs.len() - 1;
         self.sync.reset(0);
         self.search.dirty = true;
-        if !workspace::has_any_document_view(&self.dock) {
-            workspace::open_pane(&mut self.dock, Pane::Visual);
+        if self.active_view.is_none() {
+            self.open_pane(Pane::Visual);
         }
         // Start ready to type: open the inline editor on the empty document
         // and request focus in the Source editor too, whichever pane is active.
@@ -515,8 +540,8 @@ impl SeemdApp {
         self.search.dirty = true;
         let doc = &mut self.docs[self.active];
         doc.refresh_parse(&self.parse_service);
-        if !workspace::has_any_document_view(&self.dock) {
-            workspace::open_pane(&mut self.dock, Pane::Visual);
+        if self.active_view.is_none() {
+            self.open_pane(Pane::Visual);
         }
         if !from_dialog {
             // nothing else
@@ -658,6 +683,10 @@ impl SeemdApp {
     /// Apply a transaction to the active document (from menus, toolbars,
     /// visual editor commands, search/replace, etc.).
     pub fn apply_tx(&mut self, tx: Transaction) -> bool {
+        self.can_edit() && self.apply_transaction(tx)
+    }
+
+    pub(crate) fn apply_transaction(&mut self, tx: Transaction) -> bool {
         let Some(doc) = self.docs.get_mut(self.active) else {
             return false;
         };
@@ -679,6 +708,9 @@ impl SeemdApp {
     }
 
     pub fn undo(&mut self) {
+        if !self.can_edit() {
+            return;
+        }
         if let Some(doc) = self.docs.get_mut(self.active) {
             if let Some(label) = doc.doc.undo() {
                 doc.refresh_parse(&self.parse_service);
@@ -689,6 +721,9 @@ impl SeemdApp {
     }
 
     pub fn redo(&mut self) {
+        if !self.can_edit() {
+            return;
+        }
         if let Some(doc) = self.docs.get_mut(self.active) {
             if let Some(label) = doc.doc.redo() {
                 doc.refresh_parse(&self.parse_service);
@@ -745,6 +780,7 @@ impl SeemdApp {
             workspace::build_preset(name)
         };
         self.dock = dock;
+        self.sync_active_view();
         self.cfg.active_preset = name.to_string();
         self.cfg.last_layout = serde_json::to_value(&self.dock).ok();
         self.focus_mode = false;
@@ -790,10 +826,24 @@ impl SeemdApp {
         }
     }
 
+    pub fn can_edit(&self) -> bool {
+        matches!(self.active_view, Some(Pane::Source | Pane::Visual))
+    }
+
+    pub fn sync_active_view(&mut self) {
+        self.active_view = workspace::document_view(&self.dock, self.active_view);
+    }
+
+    pub fn open_pane(&mut self, pane: Pane) {
+        workspace::open_pane(&mut self.dock, pane);
+        self.sync_active_view();
+    }
+
     pub fn toggle_focus_mode(&mut self) {
         self.focus_mode = !self.focus_mode;
-        if self.focus_mode && !workspace::has_any_document_view(&self.dock) {
-            workspace::open_pane(&mut self.dock, Pane::Visual);
+        self.focus_cue = None;
+        if self.focus_mode && self.active_view.is_none() {
+            self.open_pane(Pane::Visual);
         }
     }
 
@@ -802,9 +852,10 @@ impl SeemdApp {
     // ------------------------------------------------------------------
 
     pub fn open_find(&mut self, replace: bool) {
+        self.focus_mode = false;
         self.sidebar_tab = SidebarTab::Find;
         self.sidebar_visible = true;
-        self.search.show_replace = replace;
+        self.search.show_replace = replace && self.can_edit();
         self.search.focus_requested = true;
         if replace {
             self.search.replace_focus_requested = false;
@@ -882,6 +933,9 @@ impl SeemdApp {
     }
 
     pub fn replace_current(&mut self) {
+        if !self.can_edit() {
+            return;
+        }
         self.refresh_search();
         let Some(doc) = self.docs.get(self.active) else {
             return;
@@ -909,6 +963,9 @@ impl SeemdApp {
     }
 
     pub fn replace_all(&mut self) {
+        if !self.can_edit() {
+            return;
+        }
         self.refresh_search();
         let Some(doc) = self.docs.get(self.active) else {
             return;
@@ -945,12 +1002,11 @@ impl SeemdApp {
     pub fn poll_background(&mut self, ctx: &egui::Context) {
         // Parse results.
         while let Some(result) = self.parse_service.try_recv() {
-            for doc in &mut self.docs {
-                if doc.accept_parse(result_clone(&result)) {
-                    break;
-                }
-            }
-            if result.revision == self.bench_edit_rev {
+            let revision = result.revision;
+            let Some(doc) = self.docs.iter_mut().find(|doc| doc.doc.id == result.doc_id) else {
+                continue;
+            };
+            if doc.accept_parse(result) && revision == self.bench_edit_rev {
                 if let Some(sent) = self.bench_edit_sent_at.take() {
                     self.bench_latency_samples
                         .push(sent.elapsed().as_secs_f32() * 1000.0);
@@ -992,6 +1048,10 @@ impl SeemdApp {
             }
         }
 
+        // Scripted edits must not overwrite a real session's recovery data.
+        if self.automation.as_ref().is_some_and(Automation::is_active) {
+            return;
+        }
         // Crash-recovery snapshots for dirty documents.
         let now = now_ms();
         for doc in &mut self.docs {
@@ -1045,6 +1105,23 @@ impl SeemdApp {
             return;
         }
 
+        // Dock clicks arrive on release. Route a selection drag before either
+        // editor sees this frame's keys, respecting floating windows and menus.
+        if !self.focus_mode && ctx.input(|i| i.pointer.any_pressed()) {
+            for pane in [Pane::Source, Pane::Visual, Pane::Preview] {
+                if ctx
+                    .read_response(Id::new(("pane-body", pane)))
+                    .is_some_and(|r| r.contains_pointer())
+                {
+                    if self.active_view != Some(pane) {
+                        ctx.memory_mut(|m| m.stop_text_input());
+                        self.open_pane(pane);
+                    }
+                    break;
+                }
+            }
+        }
+
         // File
         if shortcut(ctx, cmd, Key::N) {
             self.new_document();
@@ -1068,6 +1145,28 @@ impl SeemdApp {
             self.cycle_doc(false);
         }
 
+        for (key, pane) in [
+            (Key::Num1, Pane::Source),
+            (Key::Num2, Pane::Visual),
+            (Key::Num3, Pane::Preview),
+            (Key::Num4, Pane::Outline),
+            (Key::Num5, Pane::Find),
+        ] {
+            if shortcut(ctx, Modifiers::ALT, key) {
+                ctx.memory_mut(|m| m.stop_text_input());
+                self.open_pane(pane);
+                if !pane.is_document_view() {
+                    self.focus_mode = false;
+                }
+                if let Some(doc) = self.active_doc_mut() {
+                    doc.source.focus_requested = pane == Pane::Source;
+                    if let Some(edit) = &mut doc.visual.view.active_edit {
+                        edit.focus_requested = pane == Pane::Visual;
+                    }
+                }
+            }
+        }
+
         // Edit
         if shortcut(ctx, cmd, Key::Z) {
             self.undo();
@@ -1080,10 +1179,6 @@ impl SeemdApp {
         }
         if shortcut(ctx, cmd, Key::H) {
             self.open_find(true);
-        }
-        if shortcut(ctx, cmd, Key::A) {
-            // Select all is handled by the focused text editor natively; when
-            // no editor has focus this is a no-op.
         }
 
         // Formatting (applied to the active visual editor selection or the
@@ -1131,22 +1226,6 @@ impl SeemdApp {
         if shortcut(ctx, cmd_shift, Key::M) || shortcut(ctx, Modifiers::NONE, Key::F11) {
             self.toggle_focus_mode();
         }
-        if shortcut(ctx, Modifiers::ALT, Key::Num1) {
-            workspace::open_pane(&mut self.dock, Pane::Source);
-            workspace::focus_pane(&mut self.dock, Pane::Source);
-        }
-        if shortcut(ctx, Modifiers::ALT, Key::Num2) {
-            workspace::open_pane(&mut self.dock, Pane::Visual);
-            workspace::focus_pane(&mut self.dock, Pane::Visual);
-        }
-        if shortcut(ctx, Modifiers::ALT, Key::Num3) {
-            workspace::open_pane(&mut self.dock, Pane::Preview);
-            workspace::focus_pane(&mut self.dock, Pane::Preview);
-        }
-        if shortcut(ctx, Modifiers::ALT, Key::Num4) {
-            workspace::open_pane(&mut self.dock, Pane::Outline);
-            workspace::focus_pane(&mut self.dock, Pane::Outline);
-        }
     }
 
     /// Formatting hook filled in by the visual editor integration.
@@ -1173,7 +1252,7 @@ impl SeemdApp {
     pub fn quit_now(&mut self, ctx: &egui::Context) {
         // Clean up recovery snapshots for clean documents.
         for doc in &self.docs {
-            if !doc.is_dirty() {
+            if !doc.is_dirty() && self.automation.is_none() {
                 self.snapshots.cancel(&doc.recovery_key);
                 let _ = self.recovery.remove_snapshot(&doc.recovery_key);
             }
@@ -1222,8 +1301,36 @@ impl SeemdApp {
             self.show_welcome(ui);
             return;
         }
+        if !self.search.query.is_empty() {
+            self.refresh_search();
+        }
+        let search = crate::rich::SearchHighlights::new(
+            &self.search.matches,
+            self.search.active,
+            self.search.last_doc,
+            self.search.last_rev,
+        );
         match pane {
             Pane::Source => {
+                if self.active_view != Some(Pane::Source) {
+                    let doc = &mut self.docs[self.active];
+                    doc.source.focus_requested = false;
+                    ui.memory_mut(|m| m.surrender_focus(Id::new(("source-editor", doc.doc.id))));
+                }
+                // egui drops its galleys when the atlas is rebuilt, sometimes a
+                // pass after a theme switch. Track a tiny layout in that cache
+                // rather than rehashing the entire Source job on idle frames.
+                let probe = ui.fonts_mut(|f| f.layout_job(Default::default()));
+                if self
+                    .source_atlas_probe
+                    .as_ref()
+                    .is_none_or(|old| !Arc::ptr_eq(old, &probe))
+                {
+                    for doc in &mut self.docs {
+                        doc.source.galley_cache = None;
+                    }
+                    self.source_atlas_probe = Some(probe);
+                }
                 views::source::show(
                     ui,
                     &self.theme,
@@ -1231,6 +1338,7 @@ impl SeemdApp {
                     &mut self.docs[self.active],
                     &mut self.sync,
                     &self.parse_service,
+                    &search,
                 );
             }
             Pane::Visual => {
@@ -1241,6 +1349,8 @@ impl SeemdApp {
                     &mut self.docs[self.active],
                     &mut self.sync,
                     &self.parse_service,
+                    self.active_view == Some(Pane::Visual),
+                    self.focus_mode,
                 );
             }
             Pane::Preview => {
@@ -1251,6 +1361,7 @@ impl SeemdApp {
                     &mut self.docs[self.active],
                     &mut self.sync,
                     &self.parse_service,
+                    &search,
                 );
             }
             Pane::Outline => {
@@ -1293,6 +1404,7 @@ impl SeemdApp {
 
     pub fn show_welcome(&mut self, ui: &mut Ui) {
         let p = self.theme.palette;
+        let u = self.theme.unit();
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg_editor);
         let rect = ui.max_rect();
         egui::ScrollArea::vertical()
@@ -1304,32 +1416,22 @@ impl SeemdApp {
                     ui.add_space(((ui.available_width() - width) * 0.5).max(24.0));
                     ui.vertical(|ui| {
                         ui.set_width(width);
-                        // Brand mark
-                        let (mark_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(mark_rect, self.theme.radius(12), p.accent);
-                        ui.painter().text(
-                            mark_rect.center(),
-                            Align2::CENTER_CENTER,
-                            "S",
-                            FontId::new(28.0, fonts::family(fonts::DOC_SERIF_SEMIBOLD)),
-                            p.text_on_accent,
-                        );
-                        ui.add_space(18.0);
-                        ui.label(
-                            RichText::new("Seemd")
-                                .font(FontId::new(fonts::fs(30.0), fonts::ui_semibold()))
-                                .color(p.text_primary),
-                        );
-                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = self.theme.metrics.panel_padding;
+                            widgets::brand_mark(ui, 52.0 * u);
+                            widgets::wordmark(ui, &self.theme, 36.0);
+                        });
+                        ui.add_space(10.0 * u);
                         ui.label(
                             RichText::new("A calm, native place to write Markdown.")
-                                .font(FontId::new(15.0, fonts::family(fonts::DOC_SERIF_ITALIC)))
+                                .font(FontId::new(
+                                    fonts::fs(16.0),
+                                    fonts::family(fonts::DOC_SERIF_ITALIC),
+                                ))
                                 .color(p.text_secondary),
                         );
-                        ui.add_space(22.0);
-                        ui.horizontal(|ui| {
+                        ui.add_space(18.0 * u);
+                        ui.horizontal_wrapped(|ui| {
                             if widgets::button(
                                 ui,
                                 &self.theme,
@@ -1531,12 +1633,597 @@ pub fn shortcut(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> bool {
     ctx.input_mut(|i| i.consume_shortcut(&sc))
 }
 
-/// ParseResult is not Clone; rebuild a lightweight copy for the matching loop.
-fn result_clone(r: &crate::doc::ParseResult) -> crate::doc::ParseResult {
-    crate::doc::ParseResult {
-        doc_id: r.doc_id,
-        revision: r.revision,
-        parsed: r.parsed.clone(),
-        stats: r.stats,
+#[cfg(test)]
+pub(crate) fn screenshot_app(ctx: &egui::Context, dir: &Path) -> SeemdApp {
+    let paths = AppPaths {
+        data_dir: dir.to_owned(),
+        config_dir: dir.to_owned(),
+        config_file: dir.join("config.json"),
+        recovery_dir: dir.join("recovery"),
+        themes_dir: dir.join("themes"),
+    };
+    SeemdApp::new(
+        &eframe::CreationContext::_new_kittest(ctx.clone()),
+        paths,
+        Config {
+            theme: ThemeMode::Light,
+            ..Config::default()
+        },
+        vec![],
+        Some(Automation {
+            screenshot: Some(dir.join("test.png")),
+            ..Default::default()
+        }),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn painted_text(
+    output: &egui::FullOutput,
+) -> impl Iterator<Item = &egui::epaint::TextShape> {
+    output.shapes.iter().filter_map(|s| match &s.shape {
+        egui::Shape::Text(t) if s.clip_rect.intersects(t.visual_bounding_rect()) => Some(t),
+        _ => None,
+    })
+}
+
+#[test]
+fn screenshot_demo_welcome_keeps_the_workspace_empty() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    crate::commands::setup_demo(&mut app, "welcome", &ctx);
+    assert!(app.docs.is_empty());
+}
+
+#[test]
+fn screenshot_demo_slash_keeps_the_menu_open_after_layout() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    crate::commands::setup_demo(&mut app, "slash", &ctx);
+    let mut menu_visible = false;
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(Default::default(), |ui| app.show_central(ui));
+        output.textures_delta.clear();
+        menu_visible = painted_text(&output).any(|t| t.galley.text() == "Heading 1");
+    }
+    assert!(menu_visible);
+}
+
+#[test]
+fn focus_identifies_the_pane_briefly_on_entry_and_switch() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("WYSIWYG");
+    app.docs.push(OpenDoc::new_untitled("# Title"));
+    app.toggle_focus_mode();
+    for (time, pane, expected) in [
+        (0.0, Pane::Visual, Some("Visual editor")),
+        (1.99, Pane::Visual, Some("Visual editor")),
+        (2.0, Pane::Visual, None),
+        (3.1, Pane::Preview, Some("Preview · Read-only")),
+        (4.0, Pane::Source, Some("Source editor")),
+        (5.2, Pane::Source, Some("Source editor")),
+        (6.0, Pane::Source, None),
+    ] {
+        if app.active_view != Some(pane) {
+            app.open_pane(pane);
+        }
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.show_focus_mode(ui));
+        output.textures_delta.clear();
+        let cue = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().contains("Esc") => Some(t.galley.text()),
+            _ => None,
+        });
+        assert_eq!(cue.is_some(), expected.is_some(), "{pane:?} at {time}");
+        if let Some(title) = expected {
+            assert!(cue.unwrap().contains(title));
+        }
+    }
+}
+
+#[test]
+fn visual_focus_hides_block_handles_until_exit() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("Writing");
+    app.docs.push(OpenDoc::new_untitled("A paragraph"));
+    for focused in [false, true, false] {
+        if app.focus_mode != focused {
+            app.toggle_focus_mode();
+        }
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(egui::pos2(85.0, 38.0))],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.set_width(500.0);
+            app.show_pane(ui, Pane::Visual);
+        });
+        output.textures_delta.clear();
+        let handle = output.shapes.iter().any(|s| {
+            matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == egui_phosphor::regular::DOTS_SIX_VERTICAL)
+        });
+        assert_eq!(handle, !focused, "focus mode: {focused}");
+    }
+}
+
+#[test]
+fn preview_distinguishes_completed_and_open_tasks_from_editor_checkboxes() {
+    use egui_phosphor::regular::{CHECK_CIRCLE, CIRCLE};
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("Reading");
+    app.docs
+        .push(OpenDoc::new_untitled("- [x] Done\n- [ ] Next"));
+    let mut output = ctx.run_ui(Default::default(), |ui| app.show_pane(ui, Pane::Preview));
+    output.textures_delta.clear();
+    for icon in [CHECK_CIRCLE, CIRCLE] {
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text() == icon)));
+    }
+}
+
+#[test]
+fn preview_toolbar_does_not_present_a_layout_as_an_editing_mode() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("WYSIWYG");
+    app.docs.push(OpenDoc::new_untitled("# Title"));
+    app.open_pane(Pane::Preview);
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.set_width(1360.0);
+        ui.set_height(44.0);
+        app.show_toolbar(ui);
+    });
+    output.textures_delta.clear();
+    let labels: Vec<_> = painted_text(&output).map(|t| t.galley.text()).collect();
+    assert!(labels.contains(&"Select text to copy"), "{labels:?}");
+    assert!(labels.contains(&"Preview active"), "{labels:?}");
+    assert!(!labels.contains(&"WYSIWYG"), "{labels:?}");
+    assert!(labels.contains(&"Layout"));
+}
+
+#[test]
+fn outline_does_not_paint_over_sidebar_navigation() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.docs.push(OpenDoc::new_untitled("# Title"));
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.set_width(240.0);
+        app.show_sidebar_panel(ui);
+    });
+    output.textures_delta.clear();
+    for label in ["Outline", "Find"] {
+        let mut shapes = output.shapes.iter();
+        let center = shapes
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("missing sidebar tab");
+        assert!(
+            !shapes.any(|s| s.clip_rect.contains(center)
+                && matches!(&s.shape,
+                    egui::Shape::Rect(r) if r.fill.a() == 255 && r.rect.contains(center)
+                )),
+            "{label} is covered"
+        );
+    }
+}
+
+#[test]
+fn preview_preserves_history_and_blocks_edits() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.docs.push(OpenDoc::new_untitled("text"));
+    assert!(app.apply_tx(Transaction::replace("type", 4, 4, "!")));
+    app.apply_preset("Reading");
+    app.undo();
+    assert_eq!(app.docs[0].doc.text(), "text!");
+    app.set_active_block_heading(Some(2));
+    app.open_find(true);
+    assert!(!app.search.show_replace);
+    app.search.query = "text".into();
+    app.search.replacement = "changed".into();
+    app.replace_current();
+    app.replace_all();
+    assert_eq!(app.docs[0].doc.text(), "text!");
+    app.apply_preset("Source");
+    app.undo();
+    assert_eq!(app.docs[0].doc.text(), "text");
+    app.apply_preset("Reading");
+    app.redo();
+    assert_eq!(app.docs[0].doc.text(), "text");
+    app.apply_preset("Default");
+    app.redo();
+    assert_eq!(app.docs[0].doc.text(), "text!");
+}
+
+#[test]
+fn preview_drag_copies_rendered_text_without_formatting_or_editing() {
+    use egui::{pos2, Event, OutputCommand, PointerButton};
+    for (markdown, x, y) in [
+        ("**café**", 45., 36.),
+        ("# café", 45., 41.),
+        ("| café |\n| --- |\n| tea |", 54., 41.),
+        ("```\ncafé\n```", 58., 72.),
+        ("---\ncafé: tea\n---\n", 54., 70.),
+    ] {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.apply_preset("Reading");
+        app.docs.push(OpenDoc::new_untitled(markdown));
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(500.0);
+                    app.show_pane(ui, Pane::Preview);
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output.commands
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![]);
+        let start = pos2(x, y);
+        let end = pos2(
+            if markdown.starts_with("---") {
+                86.
+            } else {
+                175.
+            },
+            y,
+        );
+        frame(vec![Event::PointerMoved(start), button(start, true)]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![button(end, false)]);
+        let commands = frame(vec![Event::Copy]);
+        assert!(
+            commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == "café")),
+            "{markdown:?}: {commands:?}"
+        );
+        assert_eq!(app.docs[0].doc.text(), markdown);
+    }
+}
+
+#[test]
+fn preview_drag_in_split_takes_focus_before_release() {
+    use egui::{Event, OutputCommand, PointerButton};
+    for preset in ["Split", "WYSIWYG"] {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.apply_preset(preset);
+        app.docs.push(OpenDoc::new_untitled("**café**"));
+        let frame = |app: &mut SeemdApp, events| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 600.),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.handle_shortcuts(&ctx);
+                app.show_central(ui);
+            });
+            output.textures_delta.clear();
+            output.platform_output.commands
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let start = app.docs[0].preview.viewport.unwrap().min + egui::vec2(45., 36.);
+        let end = start + egui::vec2(110., 0.);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(start), button(start, true)],
+        );
+        assert!(!app.can_edit(), "{preset} on press");
+        frame(&mut app, vec![Event::PointerMoved(end)]);
+        frame(&mut app, vec![button(end, false)]);
+        let commands = frame(&mut app, vec![Event::Copy]);
+        assert!(
+            commands
+                .iter()
+                .any(|cmd| matches!(cmd, OutputCommand::CopyText(text) if text == "café")),
+            "{preset}: {commands:?}"
+        );
+        app.set_active_block_heading(Some(1));
+        assert_eq!(app.docs[0].doc.text(), "**café**");
+    }
+}
+
+#[test]
+fn preview_enter_does_not_run_visual_slash_command() {
+    use egui::Event;
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("WYSIWYG");
+    app.new_document();
+    let frame = |app: &mut SeemdApp, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.handle_shortcuts(&ctx);
+                app.show_central(ui);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let key = |key, modifiers| Event::Key {
+        key,
+        physical_key: None,
+        modifiers,
+        pressed: true,
+        repeat: false,
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![Event::Text("/".into())]);
+    assert!(app.docs[0].visual.view.slash.is_some());
+    frame(&mut app, vec![key(Key::Num3, Modifiers::ALT)]);
+    frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.docs[0].doc.text(), "/");
+}
+
+#[test]
+fn preview_shortcut_stops_typing_in_the_other_editor() {
+    for preset in ["Split", "WYSIWYG"] {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.apply_preset(preset);
+        app.new_document();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    app.handle_shortcuts(&ctx);
+                    app.show_central(ui);
+                },
+            );
+            output.textures_delta.clear();
+            app.docs[0].doc.text()
+        };
+        frame(vec![]);
+        frame(vec![]);
+        assert_eq!(frame(vec![egui::Event::Text("a".into())]), "a", "{preset}");
+        frame(vec![egui::Event::Key {
+            key: Key::Num3,
+            physical_key: None,
+            modifiers: Modifiers::ALT,
+            pressed: true,
+            repeat: false,
+        }]);
+        assert_eq!(
+            frame(vec![
+                egui::Event::Text("b".into()),
+                egui::Event::Paste("c".into())
+            ]),
+            "a",
+            "{preset}"
+        );
+    }
+}
+
+#[test]
+fn preview_shortcut_in_split_routes_focus_and_blocks_formatting() {
+    for preset in ["Split", "WYSIWYG"] {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.docs.push(OpenDoc::new_untitled("text"));
+        app.apply_preset(preset);
+        for (key, modifiers) in [
+            (Key::Num3, Modifiers::ALT),
+            (Key::F11, Modifiers::NONE),
+            (Key::Num1, Modifiers::COMMAND),
+        ] {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    modifiers,
+                    pressed: true,
+                    repeat: false,
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.handle_shortcuts(&ctx);
+                if app.focus_mode {
+                    app.show_focus_mode(ui);
+                }
+            });
+            output.textures_delta.clear();
+        }
+        assert!(app.docs[0].preview.viewport.is_some(), "{preset}");
+        assert_eq!(app.docs[0].doc.text(), "text", "{preset}");
+    }
+}
+
+#[test]
+fn pending_parse_keeps_source_styles_and_wrapping() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.cfg.typography.source_wrap = true;
+    let text = format!(
+        "Edit\n\n# Heading\n\n{}",
+        ("word ".repeat(100) + "\n\n").repeat(810)
+    );
+    app.docs.push(OpenDoc::new_untitled(&text));
+    let draw = |app: &mut SeemdApp, first_line: &str| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(520.0);
+            app.show_pane(ui, Pane::Source);
+        });
+        output.textures_delta.clear();
+        let source = painted_text(&output)
+            .find(|t| t.galley.text().starts_with("Edit"))
+            .unwrap();
+        let job = &source.galley.job;
+        assert_eq!(job.text.lines().next(), Some(first_line));
+        let color = |word| {
+            let at = job.text.find(word).unwrap();
+            job.sections
+                .iter()
+                .find(|s| (s.byte_range.start.0..s.byte_range.end.0).contains(&at))
+                .unwrap()
+                .format
+                .color
+        };
+        assert_ne!(color("#"), color("word"));
+        assert!(
+            source.galley.rows.len() > job.text.lines().count() + 1,
+            "long lines must wrap"
+        );
+        color("#")
+    };
+    let before = draw(&mut app, "Edit");
+    let doc = &mut app.docs[0];
+    doc.doc
+        .apply(Transaction::replace("type", 4, 4, "é"))
+        .unwrap();
+    doc.refresh_parse(&app.parse_service);
+    assert!(doc.parse_pending);
+    assert_eq!(draw(&mut app, "Edité"), before);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while app.docs[0].parse_pending {
+        assert!(std::time::Instant::now() < deadline);
+        app.poll_background(&ctx);
+        std::thread::yield_now();
+    }
+    assert_eq!(draw(&mut app, "Edité"), before);
+}
+
+#[test]
+fn source_select_all_replaces_the_entire_document() {
+    for lines in [2, 1300] {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.apply_preset("Source");
+        app.docs.push(OpenDoc::new_untitled(&"old\n".repeat(lines)));
+        app.docs[0].source.focus_requested = true;
+        let select_all = egui::Event::Key {
+            key: Key::A,
+            physical_key: None,
+            modifiers: Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        for events in [
+            vec![],
+            vec![select_all],
+            vec![egui::Event::Text("new".into())],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.handle_shortcuts(&ctx);
+                app.show_pane(ui, Pane::Source);
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(app.docs[0].doc.text(), "new", "{lines} lines");
+    }
+}
+
+#[test]
+fn screenshots_do_not_persist_session_state() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.docs.push(OpenDoc::new_untitled("Demo"));
+    app.docs[0].last_snapshot_ms = 0;
+    app.docs[0].last_snapshot_rev = u64::MAX;
+    assert!(app.docs[0].is_dirty());
+    app.poll_background(&ctx);
+    app.quit_now(&ctx);
+    let recovery = app.recovery.clone();
+    drop(app); // Drain queued writes before inspecting the session directory.
+    assert!(!dir.path().join("config.json").exists());
+    assert!(recovery.list_snapshots().is_empty());
+}
+
+#[test]
+fn source_uses_current_atlas_after_theme_change() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.docs.push(OpenDoc::new_untitled("Source"));
+    for frame in 0..3 {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            if frame == 0 {
+                app.cfg.theme = ThemeMode::Dark;
+            } else {
+                ui.label("Allocate other glyphs first");
+            }
+            app.refresh_theme(&ctx);
+            app.show_pane(ui, Pane::Source);
+        });
+        output.textures_delta.clear();
+        let text = painted_text(&output)
+            .find(|t| t.galley.text() == "Source")
+            .unwrap();
+        let fresh = ctx.fonts_mut(|fonts| fonts.layout_job((*text.galley.job).clone()));
+        let glyphs = |galley: &egui::Galley| {
+            galley
+                .rows
+                .iter()
+                .flat_map(|row| row.visuals.mesh.vertices.iter().map(|v| v.uv))
+                .collect::<Vec<_>>()
+        };
+        let actual = glyphs(&text.galley);
+        assert!(!actual.is_empty());
+        assert_eq!(
+            actual,
+            glyphs(&fresh),
+            "stale Source glyphs on frame {frame}"
+        );
     }
 }

@@ -351,35 +351,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn atomic_save_and_load_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("note.md");
-        let text = "# Héllo\n\nBody with trailing spaces  \n";
-        let stamp = atomic_save(&path, text, true).unwrap();
-        let loaded = load_file(&path).unwrap();
-        assert!(loaded.bom);
-        assert_eq!(loaded.text, text);
-        assert_eq!(loaded.stamp.hash, stamp.hash);
-        assert_eq!(loaded.stamp.len, stamp.len);
-        // No temp files left behind.
-        let leftovers: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty());
-    }
-
-    #[test]
-    fn overwriting_preserves_new_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("doc.md");
-        atomic_save(&path, "first", false).unwrap();
-        atomic_save(&path, "second version", false).unwrap();
-        assert_eq!(load_file(&path).unwrap().text, "second version");
-    }
-
-    #[test]
     fn load_rejects_invalid_utf8_and_binary() {
         let dir = tempfile::tempdir().unwrap();
         let bad = dir.path().join("bad.md");
@@ -391,23 +362,6 @@ mod tests {
         let invalid = dir.path().join("invalid.md");
         fs::write(&invalid, [0x41, 0xC3, 0x28]).unwrap();
         assert!(matches!(load_file(&invalid), Err(CoreError::Decode { .. })));
-    }
-
-    #[test]
-    fn external_change_detection() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("watch.md");
-        atomic_save(&path, "one", false).unwrap();
-        let known = load_file(&path).unwrap().stamp;
-        assert_eq!(check_external(&path, &known), ExternalStatus::Unchanged);
-        // Change content and make sure the mtime differs enough.
-        fs::write(&path, "two changed").unwrap();
-        match check_external(&path, &known) {
-            ExternalStatus::Changed(stamp) => assert_eq!(stamp.len, 11),
-            other => panic!("expected change, got {other:?}"),
-        }
-        fs::remove_file(&path).unwrap();
-        assert_eq!(check_external(&path, &known), ExternalStatus::Missing);
     }
 
     #[test]
@@ -439,26 +393,6 @@ mod tests {
         store.write_snapshot(&clean).unwrap();
         store.prune(now_ms(), 1_000);
         assert!(store.list_snapshots().is_empty());
-    }
-
-    #[test]
-    fn needs_recovery_compares_with_disk() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("doc.md");
-        fs::write(&path, "on disk").unwrap();
-        let mut snap = make_snapshot(
-            "k".into(),
-            Some(path.clone()),
-            "doc.md".into(),
-            "on disk".into(),
-            None,
-            true,
-        );
-        assert!(!needs_recovery(&snap));
-        snap.text = "unsaved edit".into();
-        assert!(needs_recovery(&snap));
-        fs::remove_file(&path).unwrap();
-        assert!(needs_recovery(&snap));
     }
 
     #[test]

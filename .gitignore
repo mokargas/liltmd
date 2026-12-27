@@ -4,6 +4,8 @@
 /scripts/*.out
 /scripts/*.err
 /scripts/bench-data/
+/scripts/bench-large.md
+/scripts/bench-huge.md
 /scripts/bench-results/*
 !/scripts/bench-results/*.json
 /scripts/bench.out

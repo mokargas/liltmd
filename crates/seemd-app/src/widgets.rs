@@ -39,63 +39,28 @@ pub fn icon_button_sized(
     size: f32,
     icon_size: f32,
 ) -> Response {
-    let p = &theme.palette;
     let u = theme.unit();
-    let enabled = ui.is_enabled();
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size * u), Sense::click());
-    let hovered = enabled && response.hovered();
-    let pressed = enabled && response.is_pointer_button_down_on();
-    let bg = if active {
-        if pressed {
-            p.accent_pressed
-        } else if hovered {
-            p.accent_hover
-        } else {
-            p.accent_soft
-        }
-    } else if pressed {
-        p.bg_active
-    } else if hovered {
-        p.bg_hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    let fg = if !enabled {
-        p.text_disabled
-    } else if active {
-        if hovered || pressed {
-            p.text_on_accent
-        } else {
-            p.accent_text
-        }
-    } else if hovered || response.has_focus() {
-        p.text_primary
-    } else {
-        p.text_secondary
-    };
-    let painter = ui.painter();
-    if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, theme.radius(theme.metrics.radius_sm + 1), bg);
-    }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            theme.radius(theme.metrics.radius_sm + 1),
-            Stroke::new(1.0, p.accent),
-            StrokeKind::Inside,
-        );
-    }
-    painter.text(
+    let fg = tool_surface(ui, theme, rect, &response, active);
+    ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         icon,
         phosphor(icon_size),
         fg,
     );
-    if response.hovered() && !tooltip.is_empty() {
-        response.on_hover_text(tooltip)
-    } else {
+    tool_response(response, tooltip)
+}
+
+fn tool_response(response: Response, tooltip: &str) -> Response {
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), tooltip)
+    });
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if tooltip.is_empty() {
         response
+    } else {
+        response.on_hover_text(tooltip)
     }
 }
 
@@ -126,7 +91,7 @@ pub fn icon_button_danger(
     let fg = if !enabled {
         p.text_disabled
     } else if pressed {
-        p.text_on_accent
+        p.text_on_danger
     } else {
         p.danger
     };
@@ -134,14 +99,7 @@ pub fn icon_button_danger(
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, theme.radius(theme.metrics.radius_sm + 1), bg);
     }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            theme.radius(theme.metrics.radius_sm + 1),
-            Stroke::new(1.0, p.accent),
-            StrokeKind::Inside,
-        );
-    }
+    focus_ring(ui, theme, rect, response.has_focus());
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -149,11 +107,7 @@ pub fn icon_button_danger(
         phosphor(icon_size),
         fg,
     );
-    if response.hovered() && !tooltip.is_empty() {
-        response.on_hover_text(tooltip)
-    } else {
-        response
-    }
+    tool_response(response, tooltip)
 }
 
 /// Icon + optional label button used in the main toolbar.
@@ -165,14 +119,8 @@ pub fn toolbar_button(
     tooltip: &str,
     active: bool,
 ) -> Response {
-    let p = &theme.palette;
     let u = theme.unit();
-    let enabled = ui.is_enabled();
-    let font = FontId::new(fonts::fs(12.5), fonts::ui_medium());
-    let galley = label.map(|l| {
-        ui.painter()
-            .layout_no_wrap(l.to_string(), font.clone(), p.text_primary)
-    });
+    let galley = label.map(|l| control_label(ui, l, 12.5, false));
     let text_w = galley.as_ref().map(|g| g.size().x).unwrap_or(0.0);
     let height = theme.control_height();
     let width = if label.is_some() {
@@ -181,48 +129,8 @@ pub fn toolbar_button(
         34.0 * u
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let hovered = enabled && response.hovered();
-    let pressed = enabled && response.is_pointer_button_down_on();
-    let bg = if active {
-        if pressed {
-            p.accent_pressed
-        } else if hovered {
-            p.accent_hover
-        } else {
-            p.accent_soft
-        }
-    } else if pressed {
-        p.bg_active
-    } else if hovered {
-        p.bg_hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    let fg = if !enabled {
-        p.text_disabled
-    } else if active {
-        if hovered || pressed {
-            p.text_on_accent
-        } else {
-            p.accent_text
-        }
-    } else if hovered || response.has_focus() {
-        p.text_primary
-    } else {
-        p.text_secondary
-    };
+    let fg = tool_surface(ui, theme, rect, &response, active);
     let painter = ui.painter();
-    if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, theme.radius(theme.metrics.radius_sm + 1), bg);
-    }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            theme.radius(theme.metrics.radius_sm + 1),
-            Stroke::new(1.0, p.accent),
-            StrokeKind::Inside,
-        );
-    }
     if let Some(galley) = galley {
         let icon_rect = Rect::from_center_size(
             Pos2::new(rect.left() + 11.0 * u + 9.0 * u, rect.center().y),
@@ -239,12 +147,7 @@ pub fn toolbar_button(
             rect.left() + (11.0 + 18.0 + 6.0) * u,
             rect.center().y - galley.size().y / 2.0,
         );
-        let color = if active && (hovered || pressed) {
-            p.text_on_accent
-        } else {
-            fg
-        };
-        painter.galley(pos, galley, color);
+        painter.galley(pos, galley, fg);
     } else {
         painter.text(
             rect.center(),
@@ -254,11 +157,51 @@ pub fn toolbar_button(
             fg,
         );
     }
-    if response.hovered() && !tooltip.is_empty() {
-        response.on_hover_text(tooltip)
+    tool_response(response, tooltip)
+}
+
+// Measure before allocation, but leave the colour for the interaction state at paint time.
+fn control_label(ui: &Ui, label: &str, size: f32, selected: bool) -> std::sync::Arc<egui::Galley> {
+    let family = if selected {
+        fonts::ui_semibold()
     } else {
-        response
+        fonts::ui_medium()
+    };
+    ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::new(fonts::fs(size), family),
+        Color32::PLACEHOLDER,
+    )
+}
+
+fn tool_surface(
+    ui: &Ui,
+    theme: &Theme,
+    rect: Rect,
+    response: &Response,
+    selected: bool,
+) -> Color32 {
+    let p = &theme.palette;
+    let (fill, ink) = match (
+        response.enabled(),
+        selected,
+        response.is_pointer_button_down_on(),
+        response.hovered(),
+    ) {
+        (false, _, _, _) => (Color32::TRANSPARENT, p.text_disabled),
+        (_, true, true, _) => (p.accent_pressed, p.text_on_accent),
+        (_, true, _, true) => (p.accent_hover, p.text_on_accent),
+        (_, true, _, _) => (p.accent_soft, p.accent_text),
+        (_, _, true, _) => (p.bg_active, p.text_primary),
+        (_, _, _, true) => (p.bg_hover, p.text_primary),
+        _ => (Color32::TRANSPARENT, p.text_secondary),
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, theme.metrics.radius_md, fill);
     }
+    focus_ring(ui, theme, rect, response.has_focus());
+    ink
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,10 +223,7 @@ pub fn button(
     let p = &theme.palette;
     let u = theme.unit();
     let enabled = ui.is_enabled();
-    let font = FontId::new(fonts::fs(13.0), fonts::ui_medium());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, p.text_primary);
+    let galley = control_label(ui, label, 13.0, false);
     let pad = 16.0 * u;
     let icon_w = if icon.is_some() {
         (16.0 + 6.0) * u
@@ -295,12 +235,12 @@ pub fn button(
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let hovered = enabled && response.hovered();
     let pressed = enabled && response.is_pointer_button_down_on();
-    let radius = theme.radius(theme.metrics.radius_sm + 1);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let radius = theme.radius(theme.metrics.radius_md);
     let (bg, fg, border) = match kind {
+        ButtonKind::Primary if !enabled => (p.bg_subtle, p.text_disabled, p.border_subtle),
         ButtonKind::Primary => {
-            let bg = if !enabled {
-                p.border_strong
-            } else if pressed {
+            let bg = if pressed {
                 p.accent_pressed
             } else if hovered {
                 p.accent_hover
@@ -334,23 +274,11 @@ pub fn button(
                 },
             )
         }
-        ButtonKind::Ghost => {
-            let bg = if pressed {
-                p.bg_active
-            } else if hovered {
-                p.bg_hover
-            } else {
-                Color32::TRANSPARENT
-            };
-            let fg = if !enabled {
-                p.text_disabled
-            } else if hovered || response.has_focus() {
-                p.text_primary
-            } else {
-                p.text_secondary
-            };
-            (bg, fg, Color32::TRANSPARENT)
-        }
+        ButtonKind::Ghost => (
+            Color32::TRANSPARENT,
+            tool_surface(ui, theme, rect, &response, false),
+            Color32::TRANSPARENT,
+        ),
         ButtonKind::Danger => {
             let bg = if !enabled {
                 p.bg_subtle
@@ -362,7 +290,7 @@ pub fn button(
             let fg = if !enabled {
                 p.text_disabled
             } else if hovered || pressed {
-                p.text_on_accent
+                p.text_on_danger
             } else {
                 p.danger
             };
@@ -381,13 +309,8 @@ pub fn button(
             StrokeKind::Inside,
         );
     }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(1.5),
-            radius,
-            Stroke::new(1.5, p.accent),
-            StrokeKind::Outside,
-        );
+    if kind != ButtonKind::Ghost {
+        focus_ring(ui, theme, rect, response.has_focus());
     }
     let mut x = rect.left() + pad;
     if let Some(icon) = icon {
@@ -488,17 +411,7 @@ pub fn chip(ui: &mut Ui, theme: &Theme, label: &str, active: bool, icon: Option<
     let p = &theme.palette;
     let u = theme.unit();
     let enabled = ui.is_enabled();
-    let font = FontId::new(
-        fonts::fs(12.0),
-        if active {
-            fonts::ui_semibold()
-        } else {
-            fonts::ui_medium()
-        },
-    );
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font.clone(), p.text_primary);
+    let galley = control_label(ui, label, 12.0, active);
     let icon_w = if icon.is_some() { 18.0 * u } else { 0.0 };
     let size = Vec2::new(galley.size().x + icon_w + 20.0 * u, 26.0 * u);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -519,12 +432,22 @@ pub fn chip(ui: &mut Ui, theme: &Theme, label: &str, active: bool, icon: Option<
     } else {
         p.text_secondary
     };
-    let radius = theme.radius(theme.metrics.radius_lg + 2);
+    let radius = theme.radius((rect.height() / 2.0).round() as u8);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::CheckBox, enabled, active, label)
+    });
     ui.painter().rect_filled(rect, radius, bg);
     ui.painter().rect_stroke(
         rect.shrink(0.5),
         radius,
-        Stroke::new(1.0, if active { p.accent } else { p.border_strong }),
+        Stroke::new(
+            1.0,
+            if active {
+                p.accent_text
+            } else {
+                p.border_strong
+            },
+        ),
         StrokeKind::Inside,
     );
     let mut x = rect.left() + 9.0 * u;
@@ -538,7 +461,7 @@ pub fn chip(ui: &mut Ui, theme: &Theme, label: &str, active: bool, icon: Option<
         );
         x += 18.0 * u;
     }
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, fg);
+    focus_ring(ui, theme, rect, response.has_focus());
     ui.painter().galley(
         Pos2::new(x, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -551,30 +474,36 @@ pub fn chip(ui: &mut Ui, theme: &Theme, label: &str, active: bool, icon: Option<
     }
 }
 
+/// Width a segmented control with these options will occupy.
+pub fn segmented_width(ui: &Ui, theme: &Theme, options: &[&str]) -> f32 {
+    options
+        .iter()
+        .map(|opt| segment_width(ui, theme, opt))
+        .sum::<f32>()
+        + 4.0 * theme.unit()
+}
+
+fn segment_width(ui: &Ui, theme: &Theme, label: &str) -> f32 {
+    control_label(ui, label, 12.0, true).size().x + 22.0 * theme.unit()
+}
+
 /// Segmented control. Returns `Some(index)` when the selection changed.
 pub fn segmented(ui: &mut Ui, theme: &Theme, options: &[&str], selected: usize) -> Option<usize> {
     let p = &theme.palette;
     let u = theme.unit();
-    let font = FontId::new(fonts::fs(12.0), fonts::ui_medium());
-    let mut widths = Vec::with_capacity(options.len());
-    for opt in options {
-        widths.push(
-            ui.painter()
-                .layout_no_wrap(opt.to_string(), font.clone(), p.text_primary)
-                .size()
-                .x
-                + 22.0 * u,
-        );
-    }
+    let widths: Vec<_> = options
+        .iter()
+        .map(|opt| segment_width(ui, theme, opt))
+        .collect();
     let total: f32 = widths.iter().sum::<f32>() + 4.0 * u;
     let height = theme.control_height();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
+    let (rect, track) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
     ui.painter()
         .rect_filled(rect, theme.radius(theme.metrics.radius_md + 1), p.bg_app);
     ui.painter().rect_stroke(
         rect.shrink(0.5),
         theme.radius(theme.metrics.radius_md + 1),
-        Stroke::new(1.0, p.border_strong),
+        Stroke::new(1.0, p.border_subtle),
         StrokeKind::Inside,
     );
     let mut changed = None;
@@ -585,38 +514,37 @@ pub fn segmented(ui: &mut Ui, theme: &Theme, options: &[&str], selected: usize) 
             Pos2::new(x, rect.top() + 2.0 * u),
             Vec2::new(w, rect.height() - 4.0 * u),
         );
-        let resp = ui.interact(seg, ui.id().with(("seg", i, opt)), Sense::click());
+        let resp = ui
+            .interact(seg, track.id.with(i), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
         let active = i == selected;
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, resp.enabled(), active, *opt)
+        });
         if active {
             ui.painter()
-                .rect_filled(seg, theme.radius(theme.metrics.radius_md), p.bg_elevated);
+                .rect_filled(seg, theme.radius(theme.metrics.radius_md), p.accent_soft);
             ui.painter().rect_stroke(
                 seg.shrink(0.5),
                 theme.radius(theme.metrics.radius_md),
-                Stroke::new(1.0, p.border_strong),
+                Stroke::new(1.0, p.accent_text),
                 StrokeKind::Inside,
             );
         } else if resp.hovered() {
             ui.painter()
                 .rect_filled(seg, theme.radius(theme.metrics.radius_md), p.bg_hover);
         }
-        let color = if active {
+        focus_ring(ui, theme, seg, resp.has_focus());
+        let color = if !resp.enabled() {
+            p.text_disabled
+        } else if active {
+            p.accent_text
+        } else if resp.hovered() {
             p.text_primary
         } else {
             p.text_secondary
         };
-        let galley = ui.painter().layout_no_wrap(
-            opt.to_string(),
-            FontId::new(
-                fonts::fs(12.0),
-                if active {
-                    fonts::ui_semibold()
-                } else {
-                    fonts::ui_medium()
-                },
-            ),
-            color,
-        );
+        let galley = control_label(ui, opt, 12.0, active);
         ui.painter().galley(
             Pos2::new(
                 seg.center().x - galley.size().x / 2.0,
@@ -659,8 +587,8 @@ pub fn focus_ring(ui: &Ui, theme: &Theme, rect: Rect, focused: bool) {
     if focused {
         ui.painter().rect_stroke(
             rect.expand(1.0),
-            theme.radius(theme.metrics.radius_sm),
-            Stroke::new(1.5, theme.palette.accent),
+            theme.radius(theme.metrics.radius_md + 1),
+            Stroke::new(1.5, theme.palette.accent_text),
             StrokeKind::Outside,
         );
     }
@@ -715,8 +643,16 @@ pub fn menu_item(
 ) -> Response {
     let p = &theme.palette;
     let u = theme.unit();
-    let width = ui.available_width().max(180.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0 * u), Sense::click());
+    let width = ui.available_width().max(180.0 * u);
+    let enabled = enabled && ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, theme.control_height()), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    focus_ring(ui, theme, rect, enabled && response.has_focus());
     let hovered = enabled && response.hovered();
     if hovered {
         ui.painter()
@@ -724,8 +660,6 @@ pub fn menu_item(
     }
     let fg = if !enabled {
         p.text_disabled
-    } else if hovered {
-        p.text_primary
     } else {
         p.text_primary
     };
@@ -757,7 +691,11 @@ pub fn menu_item(
             Align2::RIGHT_CENTER,
             shortcut,
             FontId::new(fonts::fs(11.0), fonts::ui()),
-            p.text_tertiary,
+            if hovered {
+                p.text_primary
+            } else {
+                p.text_tertiary
+            },
         );
     }
     if enabled {
@@ -795,7 +733,7 @@ pub fn input_field(
     let output = egui::Frame::new()
         .fill(p.bg_editor)
         .stroke(Stroke::new(1.0, p.border_strong))
-        .corner_radius(theme.radius(theme.metrics.radius_sm + 1))
+        .corner_radius(theme.radius(theme.metrics.radius_md))
         .inner_margin(egui::Margin::symmetric(pad_x as i8, pad_y as i8))
         .show(ui, |ui| {
             let edit = egui::TextEdit::singleline(text)
@@ -810,13 +748,18 @@ pub fn input_field(
                 .text_color(p.text_primary)
                 .desired_width((width - pad_x * 2.0 - 2.0).max(60.0));
             edit.show(ui)
-        })
-        .inner;
-    let response = output.response.response;
+        });
+    let response = output.inner.response.response;
     if request_focus {
         response.request_focus();
     }
+    focus_ring(ui, theme, output.response.rect, response.has_focus());
     response
+}
+
+/// Width a toggle switch occupies.
+pub fn switch_width(theme: &Theme) -> f32 {
+    40.0 * theme.unit()
 }
 
 /// A compact toggle switch. Returns the response; click toggles `on`.
@@ -824,7 +767,7 @@ pub fn switch(ui: &mut Ui, theme: &Theme, on: bool) -> Response {
     let p = &theme.palette;
     let u = theme.unit();
     let enabled = ui.is_enabled();
-    let w = 40.0 * u;
+    let w = switch_width(theme);
     let h = 22.0 * u;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let t = if ui.style().animation_time <= 0.0 {
@@ -847,20 +790,22 @@ pub fn switch(ui: &mut Ui, theme: &Theme, on: bool) -> Response {
     ui.painter().rect_filled(rect, radius, track);
     let inset = h / 2.0;
     let knob_x = egui::lerp((rect.left() + inset)..=(rect.right() - inset), t);
-    ui.painter().circle_filled(
-        Pos2::new(knob_x, rect.center().y),
-        h / 2.0 - 3.0 * u,
-        if enabled {
-            Color32::from_rgb(0xFC, 0xFA, 0xF7)
-        } else {
-            p.text_disabled
-        },
-    );
+    let knob = if !enabled {
+        p.text_disabled
+    } else if on {
+        p.text_on_accent
+    } else if p.is_dark {
+        p.text_primary
+    } else {
+        p.bg_elevated
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, rect.center().y), h / 2.0 - 3.0 * u, knob);
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(1.5),
             radius + 2,
-            Stroke::new(1.5, p.accent),
+            Stroke::new(1.5, p.accent_text),
             StrokeKind::Outside,
         );
     }
@@ -869,6 +814,11 @@ pub fn switch(ui: &mut Ui, theme: &Theme, on: bool) -> Response {
     } else {
         response
     }
+}
+
+/// Width a stepper occupies.
+pub fn stepper_width(theme: &Theme) -> f32 {
+    (28.0 + 2.0 + 66.0 + 2.0 + 28.0) * theme.unit()
 }
 
 /// A numeric stepper laid out for a right-to-left settings row: `− value +`.
@@ -939,46 +889,171 @@ pub fn stepper(
     changed
 }
 
-/// A settings row: label on the left, control on the right.
-pub fn setting_row(ui: &mut Ui, theme: &Theme, label: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
+/// Whether a settings row is too narrow to keep the label and control on one line.
+pub fn setting_row_stacked(width: f32, label_w: f32, control_w: f32, u: f32) -> bool {
+    label_w + control_w + 12.0 * u > width
+}
+
+/// A settings row: label on the left, control on the right. When the row is
+/// too narrow for both, the control moves below the label.
+pub fn setting_row(
+    ui: &mut Ui,
+    theme: &Theme,
+    label: &str,
+    hint: &str,
+    control_w: f32,
+    add: impl FnOnce(&mut Ui),
+) {
     let p = &theme.palette;
     let u = theme.unit();
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 38.0 * u), Sense::hover());
-    ui.painter().text(
-        Pos2::new(rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::new(fonts::fs(12.5), fonts::ui_medium()),
-        p.text_primary,
-    );
-    if !hint.is_empty() {
-        let resp = ui.interact(rect, ui.id().with(("row-hint", label)), Sense::hover());
-        resp.on_hover_text(hint);
+    let label_font = FontId::new(fonts::fs(12.5), fonts::ui_medium());
+    let label_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), label_font, p.text_primary);
+    let label_h = label_galley.size().y;
+    let stacked = setting_row_stacked(width, label_galley.size().x, control_w, u);
+    let control_h = theme.control_height();
+    if stacked {
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(width, label_h + 6.0 * u + control_h + 2.0 * u),
+            Sense::hover(),
+        );
+        ui.painter().galley(
+            Pos2::new(rect.left(), rect.top()),
+            label_galley,
+            p.text_primary,
+        );
+        let control_rect = Rect::from_min_size(
+            Pos2::new(rect.left(), rect.top() + label_h + 6.0 * u),
+            Vec2::new(width, control_h),
+        );
+        if !hint.is_empty() {
+            let resp = ui.interact(rect, ui.id().with(("row-hint", label)), Sense::hover());
+            resp.on_hover_text(hint);
+        }
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(control_rect)
+                .id_salt(("seemd-setting-row", label))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        add(&mut child);
+    } else {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 38.0 * u), Sense::hover());
+        ui.painter().galley(
+            Pos2::new(rect.left(), rect.center().y - label_h / 2.0),
+            label_galley,
+            p.text_primary,
+        );
+        if !hint.is_empty() {
+            let resp = ui.interact(rect, ui.id().with(("row-hint", label)), Sense::hover());
+            resp.on_hover_text(hint);
+        }
+        // Unique id scope per row so repeated controls (a segmented "Compact" in
+        // two different rows, steppers, switches) never share widget ids.
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .id_salt(("seemd-setting-row", label))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        add(&mut child);
     }
-    // Unique id scope per row so repeated controls (a segmented "Compact" in
-    // two different rows, steppers, switches) never share widget ids.
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rect)
-            .id_salt(("seemd-setting-row", label))
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    add(&mut child);
 }
 
-/// Paint an app-mark tile (used in welcome/about).
-pub fn brand_mark(ui: &mut Ui, theme: &Theme, size: f32) -> Response {
-    let p = &theme.palette;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, theme.radius((size * 0.26) as u8), p.accent);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "S",
-        FontId::new(size * 0.6, fonts::family(fonts::DOC_SERIF_SEMIBOLD)),
-        p.text_on_accent,
-    );
-    response
+/// The window mark stays the same across themes. egui caches the embedded PNG.
+pub fn brand_mark(ui: &mut Ui, size: f32) -> Response {
+    ui.add(
+        egui::Image::new(egui::include_image!("../../../assets/icons/seemd-256.png"))
+            .fit_to_exact_size(Vec2::splat(size)),
+    )
+}
+
+pub fn wordmark(ui: &mut Ui, theme: &Theme, size: f32) -> Response {
+    ui.label(
+        egui::RichText::new("Seemd")
+            .font(FontId::new(
+                fonts::fs(size),
+                fonts::family(fonts::DOC_SERIF_SEMIBOLD),
+            ))
+            .color(theme.palette.text_primary),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn button_labels_use_the_same_foreground_as_their_icons() {
+        use crate::theme::ResolvedTheme;
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+            let theme = Theme::new(mode);
+            let icon = egui_phosphor::regular::FILE_PLUS;
+            for toolbar in [false, true] {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    if toolbar {
+                        toolbar_button(ui, &theme, icon, Some("Layout"), "", true);
+                    } else {
+                        button(ui, &theme, "New document", Some(icon), ButtonKind::Primary);
+                    }
+                });
+                output.textures_delta.clear();
+                let expected = if toolbar {
+                    theme.palette.accent_text
+                } else {
+                    theme.palette.text_on_accent
+                };
+                // Check final glyph colors, not the fallback supplied to Painter::galley.
+                output
+                    .shapes
+                    .retain(|s| matches!(s.shape, egui::Shape::Text(_)));
+                let label = if toolbar { "Layout" } else { "New document" };
+                for text in [icon, label] {
+                    assert!(
+                        crate::app::painted_text(&output).any(|t| t.galley.text().contains(text))
+                    );
+                }
+                let mut painted = false;
+                for draw in ctx.tessellate(output.shapes, output.pixels_per_point) {
+                    if let egui::epaint::Primitive::Mesh(mesh) = draw.primitive {
+                        for vertex in &mesh.vertices {
+                            painted = true;
+                            assert_eq!(vertex.color, expected, "{mode:?}, toolbar={toolbar}");
+                        }
+                    }
+                }
+                assert!(painted, "missing button glyphs");
+            }
+        }
+    }
+
+    #[test]
+    fn setting_row_moves_the_switch_below_the_label_when_space_is_tight() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let mut theme = Theme::with_scale(crate::theme::ResolvedTheme::Light, 1.3);
+        theme.chrome_scale = Theme::density_factor(2);
+        let label = "Wrap long lines in Source";
+        for (width, stacked) in [(400., false), (170., true)] {
+            let mut control = Rect::NOTHING;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                setting_row(ui, &theme, label, "", switch_width(&theme), |ui| {
+                    control = switch(ui, &theme, true).rect;
+                });
+            });
+            output.textures_delta.clear();
+            let text = crate::app::painted_text(&output)
+                .find(|t| t.galley.text() == label)
+                .unwrap()
+                .visual_bounding_rect();
+            assert!(control.is_positive() && control.right() <= width);
+            assert!(!control.intersects(text));
+            assert_eq!(control.top() >= text.bottom(), stacked);
+        }
+    }
 }

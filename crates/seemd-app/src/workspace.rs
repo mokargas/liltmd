@@ -19,9 +19,9 @@ pub enum Pane {
 impl Pane {
     pub fn title(self) -> &'static str {
         match self {
-            Pane::Source => "Source",
-            Pane::Visual => "Visual",
-            Pane::Preview => "Preview",
+            Pane::Source => "Source editor",
+            Pane::Visual => "Visual editor",
+            Pane::Preview => "Preview · Read-only",
             Pane::Outline => "Outline",
             Pane::Find => "Find & Replace",
         }
@@ -105,12 +105,14 @@ pub fn build_preset(name: &str) -> (DockState<Pane>, PresetChrome) {
             let mut dock = DockState::new(vec![Pane::Source]);
             dock.main_surface_mut()
                 .split_right(NodeIndex::root(), 0.5, vec![Pane::Preview]);
+            open_pane(&mut dock, Pane::Source);
             dock
         }
         "WYSIWYG" => {
             let mut dock = DockState::new(vec![Pane::Visual]);
             dock.main_surface_mut()
                 .split_right(NodeIndex::root(), 0.56, vec![Pane::Preview]);
+            open_pane(&mut dock, Pane::Visual);
             dock
         }
         "Writing" => DockState::new(vec![Pane::Visual]),
@@ -142,13 +144,13 @@ pub fn dock_style(theme: &Theme) -> DockStyle {
         bg_fill: bg,
         text_color: text,
     };
-    style.tab.active = interaction(p.bg_editor, p.text_primary, 0);
+    style.tab.active = interaction(p.bg_editor, p.text_secondary, 0);
     style.tab.inactive = interaction(egui::Color32::TRANSPARENT, p.text_secondary, 0);
     style.tab.hovered = interaction(p.bg_hover, p.text_primary, 0);
-    style.tab.focused = interaction(p.bg_editor, p.text_primary, 0);
+    style.tab.focused = interaction(p.accent_soft, p.accent_text, 5);
     style.tab.inactive_with_kb_focus = interaction(p.bg_hover, p.text_primary, 0);
     style.tab.active_with_kb_focus = interaction(p.bg_editor, p.text_primary, 0);
-    style.tab.focused_with_kb_focus = interaction(p.bg_editor, p.text_primary, 0);
+    style.tab.focused_with_kb_focus = style.tab.focused.clone();
     style.tab.hline_below_active_tab_name = true;
     style.tab.spacing = 2.0;
     style.tab.minimum_width = None;
@@ -204,17 +206,17 @@ pub fn has_pane(dock: &DockState<Pane>, pane: Pane) -> bool {
 
 /// Add a pane to the focused leaf (or main surface when empty).
 pub fn open_pane(dock: &mut DockState<Pane>, pane: Pane) {
-    if has_pane(dock, pane) {
-        if let Some(path) = find_pane(dock, pane) {
-            let _ = dock.set_active_tab(path);
+    if !has_pane(dock, pane) {
+        if dock.main_surface().num_tabs() == 0 && dock.surfaces_count() <= 1 {
+            *dock = DockState::new(vec![pane]);
+        } else {
+            dock.push_to_focused_leaf(pane);
         }
-        return;
     }
-    if dock.main_surface().num_tabs() == 0 && dock.surfaces_count() <= 1 {
-        *dock = DockState::new(vec![pane]);
-        return;
+    if let Some(path) = find_pane(dock, pane) {
+        let _ = dock.set_active_tab(path);
+        dock.set_focused_node_and_surface(path.node_path());
     }
-    dock.push_to_focused_leaf(pane);
 }
 
 /// Close a pane if present.
@@ -224,22 +226,19 @@ pub fn close_pane(dock: &mut DockState<Pane>, pane: Pane) {
     }
 }
 
-/// Focus an existing pane.
-pub fn focus_pane(dock: &mut DockState<Pane>, pane: Pane) {
-    if let Some(path) = find_pane(dock, pane) {
-        let _ = dock.set_active_tab(path);
-    }
-}
-
-/// True when at least one document view pane is open.
-pub fn has_any_document_view(dock: &DockState<Pane>) -> bool {
-    dock.iter_all_tabs().any(|(_, p)| p.is_document_view())
-}
-
-/// List of document views currently docked, in dock order.
-pub fn open_document_views(dock: &DockState<Pane>) -> Vec<Pane> {
+/// Find and Outline operate on the last document pane, not necessarily the first split.
+pub fn document_view(dock: &DockState<Pane>, previous: Option<Pane>) -> Option<Pane> {
+    let focused = dock.focused_leaf();
     dock.iter_all_tabs()
-        .filter(|(_, p)| p.is_document_view())
-        .map(|(_, p)| *p)
-        .collect()
+        .filter(|(_, pane)| pane.is_document_view())
+        .max_by_key(|(path, pane)| {
+            let node = path.node_path();
+            let visible = dock.leaf(node).is_ok_and(|leaf| leaf.active == path.tab);
+            (
+                visible && Some(node) == focused,
+                Some(**pane) == previous,
+                visible,
+            )
+        })
+        .map(|(_, pane)| *pane)
 }

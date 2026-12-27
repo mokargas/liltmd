@@ -63,6 +63,22 @@ fn row_cells(table: &TableBlock, row: Option<usize>) -> Option<&TableRow> {
     }
 }
 
+fn cell_text_x(cell_rect: Rect, text_w: f32, pad_x: f32, align: Alignment) -> f32 {
+    match align {
+        Alignment::Center => cell_rect.center().x - text_w / 2.0,
+        Alignment::Right => cell_rect.right() - pad_x - text_w,
+        Alignment::Left | Alignment::None => cell_rect.left() + pad_x,
+    }
+}
+
+fn cell_align2(align: Alignment) -> Align2 {
+    match align {
+        Alignment::Center => Align2::CENTER_CENTER,
+        Alignment::Right => Align2::RIGHT_CENTER,
+        Alignment::Left | Alignment::None => Align2::LEFT_CENTER,
+    }
+}
+
 /// Render an editable table block. `block` is the top-level table block and
 /// `table` its parsed structure. `text` is the full document text.
 pub fn show_table(
@@ -437,6 +453,7 @@ pub fn show_table(
                     .margin(egui::Margin::symmetric(4, 2))
                     .font(FontId::new(base.size, typo.body_bold_family()))
                     .text_color(p.text_primary)
+                    .align(cell_align2(align))
                     .desired_width((col_w[c] - pad_x * 2.0).max(40.0));
                 let out = edit.show(&mut child);
                 if state.focus_requested {
@@ -475,11 +492,7 @@ pub fn show_table(
                     true,
                 );
                 let g = galley.size();
-                let gx = match align {
-                    Alignment::Center => cell_rect.center().x - g.x / 2.0,
-                    Alignment::Right => cell_rect.right() - pad_x - g.x,
-                    _ => cell_rect.left() + pad_x,
-                };
+                let gx = cell_text_x(cell_rect, g.x, pad_x, align);
                 let gy = cell_rect.center().y - g.y / 2.0;
                 ui.painter()
                     .with_clip_rect(cell_rect.intersect(ui.clip_rect()))
@@ -602,11 +615,35 @@ pub fn show_table(
         state.clear_cell = false;
         state.restore_selection = None;
     }
-    let _ = Align2::LEFT_CENTER;
-
     TableOutput {
         height: (y - start.y).max(1.0),
         rect: table_rect,
         edits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell_rect() -> Rect {
+        Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 32.0))
+    }
+
+    #[test]
+    fn header_and_body_cells_follow_column_alignment() {
+        let rect = cell_rect();
+        assert_eq!(cell_text_x(rect, 40.0, 10.0, Alignment::None), 20.0);
+        assert_eq!(cell_text_x(rect, 40.0, 10.0, Alignment::Left), 20.0);
+        assert_eq!(cell_text_x(rect, 40.0, 10.0, Alignment::Center), 50.0);
+        assert_eq!(cell_text_x(rect, 40.0, 10.0, Alignment::Right), 80.0);
+    }
+
+    #[test]
+    fn active_cell_editor_matches_column_alignment() {
+        assert_eq!(cell_align2(Alignment::None), Align2::LEFT_CENTER);
+        assert_eq!(cell_align2(Alignment::Left), Align2::LEFT_CENTER);
+        assert_eq!(cell_align2(Alignment::Center), Align2::CENTER_CENTER);
+        assert_eq!(cell_align2(Alignment::Right), Align2::RIGHT_CENTER);
     }
 }

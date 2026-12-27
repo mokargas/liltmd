@@ -592,6 +592,23 @@ fn luminance(c: Color32) -> f32 {
 const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+// Preserve the theme hue, moving toward black or white only as far as needed.
+fn readable(mut color: Color32, ink: Color32, surfaces: &[Color32]) -> Color32 {
+    let start = color;
+    for step in 1..=20 {
+        if surfaces.iter().all(|&bg| contrast(color, bg) >= 4.5) {
+            break;
+        }
+        color = mix(start, ink, step as f32 / 20.0);
+    }
+    color
+}
+
 /// Derive the full semantic palette from a `ThemeSpec`.
 pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
     let d = spec.dark;
@@ -622,11 +639,13 @@ pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
     };
 
     let toward_bg = |c: Color32, t: f32| mix(c, bg_panel, t);
-    let accent_lum = luminance(accent);
-    let text_on_accent = if accent_lum > 0.33 {
-        Color32::from_rgb(0x1A, 0x14, 0x10)
-    } else {
+    let ink = Color32::from_rgb(0x1A, 0x14, 0x10);
+    let text_on_accent = if contrast(WHITE, accent) >= 4.5 {
         WHITE
+    } else if contrast(ink, accent) >= 4.5 {
+        ink
+    } else {
+        BLACK
     };
     let success = if d {
         Color32::from_rgb(0x87, 0xB0, 0x8B)
@@ -643,18 +662,24 @@ pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
     } else {
         Color32::from_rgb(0xA0, 0x3A, 0x2C)
     };
-    let accent_text = mix(accent, text, 0.22);
-    let accent_hover = if d {
-        mix(accent, WHITE, 0.14)
+    // State fills move away from the label, independent of the window mode.
+    let target = if text_on_accent == WHITE {
+        BLACK
     } else {
-        mix(accent, BLACK, 0.10)
+        WHITE
     };
-    let accent_pressed = if d {
-        mix(accent, WHITE, 0.26)
-    } else {
-        mix(accent, BLACK, 0.22)
-    };
+    let accent_hover = mix(accent, target, 0.12);
+    let accent_pressed = mix(accent, target, 0.24);
     let accent_soft = mix(bg_panel, accent, if d { 0.20 } else { 0.13 });
+    let surfaces = [bg_app, bg_editor, bg_panel, bg_elevated];
+    let strong = if d { WHITE } else { BLACK };
+    let danger_soft = mix(bg_editor, danger, 0.12);
+    let danger = readable(danger, strong, &[danger_soft]);
+    let accent_text = readable(
+        mix(accent, text, 0.22),
+        strong,
+        &[bg_panel, bg_editor, bg_elevated, accent_soft],
+    );
     let bg_selected = mix(bg_editor, accent, if d { 0.18 } else { 0.13 });
     let selection = mix(bg_editor, accent, if d { 0.32 } else { 0.26 });
 
@@ -669,10 +694,11 @@ pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
         bg_active: mix(bg_panel, text, if d { 0.14 } else { 0.13 }),
         bg_selected,
         text_primary: text,
-        text_secondary: muted,
-        text_tertiary: toward_bg(muted, 0.34),
+        text_secondary: readable(muted, strong, &surfaces),
+        text_tertiary: readable(toward_bg(muted, 0.34), strong, &surfaces),
         text_disabled: toward_bg(muted, 0.56),
         text_on_accent,
+        text_on_danger: fallback.text_on_danger,
         border_subtle: border,
         border_strong: mix(border, text, if d { 0.18 } else { 0.24 }),
         accent,
@@ -693,7 +719,7 @@ pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
         warning,
         warning_soft: mix(bg_editor, warning, 0.14),
         danger,
-        danger_soft: mix(bg_editor, danger, 0.12),
+        danger_soft,
         shadow: if d {
             alpha(BLACK, 0x66)
         } else {
@@ -717,35 +743,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_specs_are_valid_and_distinct() {
-        for family in BUILTIN_FAMILIES {
-            if family.id == "seemd" {
-                continue;
-            }
-            for dark in [false, true] {
-                let spec = builtin_spec(family.id, dark).expect("builtin spec");
-                assert!(valid_spec(&spec), "{} invalid", spec.name);
-                assert_eq!(spec.dark, dark);
+    fn selectable_themes_resolve_to_distinct_light_and_dark_palettes() {
+        for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+            let mut palettes = Vec::new();
+            for (id, _) in family_list(&[]) {
+                let p = build_family_theme(mode, &id, &[]).palette;
+                assert_eq!(p.is_dark, mode.is_dark(), "{id}");
+                assert!(!palettes.contains(&p), "duplicate palette: {id} {mode:?}");
+                palettes.push(p);
             }
         }
     }
 
     #[test]
-    fn spec_to_palette_derives_semantic_tokens() {
-        let spec = builtin_spec("solarized", false).unwrap();
-        let p = palette_from_spec(&spec);
-        assert!(!p.is_dark);
-        assert_eq!(p.bg_editor, parse_hex("#FDF6E3").unwrap());
-        assert_eq!(p.bg_panel, parse_hex("#EEE8D5").unwrap());
-        assert_eq!(p.text_primary, parse_hex("#586E75").unwrap());
-        assert_eq!(p.accent, parse_hex("#268BD2").unwrap());
-        // On-accent text must contrast with the accent fill.
-        let la = luminance(p.accent);
-        let lt = luminance(p.text_on_accent);
-        assert!(
-            (la - lt).abs() > 0.25,
-            "accent/text-on-accent contrast too low"
-        );
+    fn primary_button_contrast_meets_aa_in_all_builtin_states() {
+        for family in BUILTIN_FAMILIES {
+            for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+                let p = build_family_theme(mode, family.id, &[]).palette;
+                let fg = luminance(p.text_on_accent) + 0.05;
+                for fill in [p.accent, p.accent_hover, p.accent_pressed] {
+                    let bg = luminance(fill) + 0.05;
+                    let ratio = fg.max(bg) / fg.min(bg);
+                    assert!(ratio >= 4.5, "{} {mode:?} {fill:?}: {ratio}:1", family.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn control_label_contrast_in_builtin_themes() {
+        for family in BUILTIN_FAMILIES {
+            for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+                let p = build_family_theme(mode, family.id, &[]).palette;
+                for (fg, bg) in [
+                    (p.accent_text, p.accent_soft),
+                    (p.text_on_danger, p.danger),
+                    (p.danger, p.danger_soft),
+                    (p.text_secondary, p.bg_app),
+                    (p.text_secondary, p.bg_panel),
+                    (p.text_secondary, p.bg_elevated),
+                    (p.text_tertiary, p.bg_editor),
+                ] {
+                    let ratio = contrast(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{} {mode:?} {fg:?} on {bg:?}: {ratio}:1",
+                        family.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -774,36 +821,37 @@ mod tests {
             "#C5D9E3",
             "#EDF5F9",
         );
-        let path = save_theme_file(dir.path(), "ocean-breeze", &spec).unwrap();
+        save_theme_file(dir.path(), "ocean-breeze", &spec).unwrap();
         let (loaded, errors) = load_custom_themes(dir.path());
         assert!(errors.is_empty());
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0], spec);
         let id = custom_theme_id("Ocean Breeze");
         let t = build_family_theme(ResolvedTheme::Light, &id, &loaded);
-        assert_eq!(t.palette.bg_editor, parse_hex("#F7FBFD").unwrap());
+        assert_eq!(t.palette.bg_editor, Color32::from_rgb(247, 251, 253));
+        assert_eq!(t.palette.bg_panel, Color32::from_rgb(227, 238, 244));
+        assert_eq!(t.palette.text_primary, Color32::from_rgb(23, 48, 66));
+        assert_eq!(t.palette.accent, Color32::from_rgb(14, 124, 134));
         // A file with an invalid colour is skipped with an error.
+        spec.accent = "notacolor".into();
         fs::write(
             dir.path().join("bad.json"),
-            r#"{"name":"Bad","accent":"notacolor"}"#,
+            serde_json::to_vec(&spec).unwrap(),
         )
         .unwrap();
         let (loaded2, errors2) = load_custom_themes(dir.path());
-        assert_eq!(loaded2.len(), 1);
+        assert_eq!(loaded2, loaded);
         assert_eq!(errors2.len(), 1);
-        spec.dark = true;
-        assert!(spec_from_palette("x", true, &t.palette).dark);
-        let _ = path;
+        assert!(errors2[0].contains("bad.json"));
     }
 
     #[test]
     fn family_list_includes_custom_themes_without_duplicates() {
-        let custom = vec![spec(
-            "Ocean", false, "#EAF3F7", "#E3EEF4", "#F7FBFD", "#FFFFFF", "#173042", "#3E5C6E",
-            "#0E7C86", "#C5D9E3", "#EDF5F9",
-        )];
+        let custom = [
+            spec_from_palette("Ocean", false, &Palette::light()),
+            spec_from_palette("Ocean", true, &Palette::dark()),
+        ];
         let list = family_list(&custom);
-        assert!(list.iter().any(|(id, _)| id == "custom:ocean"));
         assert_eq!(
             list.iter().filter(|(id, _)| id == "custom:ocean").count(),
             1
@@ -814,6 +862,7 @@ mod tests {
     fn spec_from_palette_renders_valid_hex() {
         let p = Palette::dark();
         let spec = spec_from_palette("Snapshot", true, &p);
+        assert!(spec.dark);
         assert!(valid_spec(&spec));
         let back = palette_from_spec(&spec);
         assert_eq!(back.bg_editor, p.bg_editor);

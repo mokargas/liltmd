@@ -42,16 +42,15 @@ pub struct Automation {
     pub type_done: bool,
     /// Frame on which `type_text` is injected (advanced past scripted clicks).
     pub type_frame: u32,
-    /// Scripted key presses / text events, one per frame after `type_text`.
+    /// Scripted key presses / text events, one every two frames.
     /// Tokens: `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `ArrowUp`,
     /// `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Space`, `Ctrl+B`, `Ctrl+I`,
     /// `Ctrl+Z`, `Ctrl+Y`, `Ctrl+S`, `Ctrl+A`, or `text:<literal>`.
     pub keys: Vec<String>,
     pub keys_next: usize,
     pub keys_frame: u32,
-    /// Scripted pointer clicks `(x, y)` in window coordinates, each one
-    /// press + release two frames apart, executed after `--type`/`--keys`
-    /// settle (starting at `clicks_frame`).
+    /// Scripted clicks in window coordinates, before `--type` and `--keys`.
+    /// Press and release run on successive frames.
     pub clicks: Vec<(f32, f32)>,
     pub clicks_next: usize,
     pub clicks_frame: u32,

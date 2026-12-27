@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
 use seemd_core::files::{self, recovery_key, RecoverySnapshot, RecoveryStore};
-use seemd_core::markdown::{parse_markdown, ParsedDoc};
+use seemd_core::markdown::{parse_markdown, parse_markdown_incremental, ParsedDoc};
 use seemd_core::stats::doc_stats;
 use seemd_core::{DiskStamp, DocStats, Document};
 
@@ -28,17 +28,31 @@ struct ParseRequest {
     text: String,
 }
 
+/// Message sent to the background parse worker.
+enum ParseMessage {
+    Request(ParseRequest),
+    Forget(u64),
+}
+
+/// Previous snapshot kept by the worker so the next revision can take the
+/// conservative incremental fast path. One entry per open document.
+struct CachedParse {
+    text: Arc<String>,
+    parsed: Arc<ParsedDoc>,
+}
+
 /// Background parse result.
 pub struct ParseResult {
     pub doc_id: u64,
     pub revision: u64,
+    pub text: Arc<String>,
     pub parsed: Arc<ParsedDoc>,
     pub stats: DocStats,
 }
 
 /// Single background worker that parses large documents and drops stale work.
 pub struct ParseService {
-    tx: Sender<ParseRequest>,
+    tx: Sender<ParseMessage>,
     rx: Receiver<ParseResult>,
     latest: Arc<Mutex<HashMap<u64, u64>>>,
     shutdown: Arc<AtomicBool>,
@@ -47,7 +61,7 @@ pub struct ParseService {
 
 impl ParseService {
     pub fn start() -> Self {
-        let (tx, req_rx) = unbounded::<ParseRequest>();
+        let (tx, req_rx) = unbounded::<ParseMessage>();
         let (res_tx, rx) = unbounded::<ParseResult>();
         let latest: Arc<Mutex<HashMap<u64, u64>>> = Arc::new(Mutex::new(HashMap::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -56,25 +70,40 @@ impl ParseService {
         let handle = std::thread::Builder::new()
             .name("seemd-parse".into())
             .spawn(move || {
-                while let Ok(mut req) = req_rx.recv() {
+                let mut cache: HashMap<u64, CachedParse> = HashMap::new();
+                while let Ok(msg) = req_rx.recv() {
                     if shutdown_worker.load(Ordering::Relaxed) {
                         break;
                     }
+                    let mut req = match msg {
+                        ParseMessage::Forget(doc_id) => {
+                            cache.remove(&doc_id);
+                            continue;
+                        }
+                        ParseMessage::Request(req) => req,
+                    };
                     // Coalesce queued requests: only parse the newest text per doc.
-                    while let Ok(newer) = req_rx.try_recv() {
-                        if newer.doc_id == req.doc_id {
-                            req = newer;
-                        } else {
-                            if !Self::is_stale(&latest_worker, &req) {
-                                Self::parse_and_send(&req, &res_tx);
+                    while let Ok(next) = req_rx.try_recv() {
+                        match next {
+                            ParseMessage::Forget(doc_id) => {
+                                cache.remove(&doc_id);
                             }
-                            req = newer;
+                            ParseMessage::Request(newer) => {
+                                if newer.doc_id == req.doc_id {
+                                    req = newer;
+                                } else {
+                                    if !Self::is_stale(&latest_worker, &req) {
+                                        Self::parse_and_send(req, &res_tx, &mut cache);
+                                    }
+                                    req = newer;
+                                }
+                            }
                         }
                     }
                     if Self::is_stale(&latest_worker, &req) {
                         continue;
                     }
-                    Self::parse_and_send(&req, &res_tx);
+                    Self::parse_and_send(req, &res_tx, &mut cache);
                 }
             })
             .ok();
@@ -94,12 +123,32 @@ impl ParseService {
             .unwrap_or(false)
     }
 
-    fn parse_and_send(req: &ParseRequest, tx: &Sender<ParseResult>) {
-        let parsed = Arc::new(parse_markdown(&req.text));
+    fn parse_and_send(
+        req: ParseRequest,
+        tx: &Sender<ParseResult>,
+        cache: &mut HashMap<u64, CachedParse>,
+    ) {
+        let parsed = Arc::new(match cache.get(&req.doc_id) {
+            Some(previous) => {
+                parse_markdown_incremental(previous.parsed.as_ref(), &previous.text, &req.text)
+            }
+            None => parse_markdown(&req.text),
+        });
         let stats = doc_stats(&req.text);
+        let text = Arc::new(req.text);
+        let doc_id = req.doc_id;
+        let revision = req.revision;
+        cache.insert(
+            doc_id,
+            CachedParse {
+                text: Arc::clone(&text),
+                parsed: Arc::clone(&parsed),
+            },
+        );
         let _ = tx.send(ParseResult {
-            doc_id: req.doc_id,
-            revision: req.revision,
+            doc_id,
+            revision,
+            text,
             parsed,
             stats,
         });
@@ -107,13 +156,16 @@ impl ParseService {
 
     pub fn request(&self, doc_id: u64, revision: u64, text: String) {
         if let Ok(mut map) = self.latest.lock() {
+            if map.get(&doc_id).copied() == Some(revision) {
+                return;
+            }
             map.insert(doc_id, revision);
         }
-        let _ = self.tx.send(ParseRequest {
+        let _ = self.tx.send(ParseMessage::Request(ParseRequest {
             doc_id,
             revision,
             text,
-        });
+        }));
     }
 
     pub fn try_recv(&self) -> Option<ParseResult> {
@@ -124,6 +176,7 @@ impl ParseService {
         if let Ok(mut map) = self.latest.lock() {
             map.remove(&doc_id);
         }
+        let _ = self.tx.send(ParseMessage::Forget(doc_id));
     }
 }
 
@@ -131,7 +184,7 @@ impl Drop for ParseService {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         // Dropping the sender wakes the worker; the channel is owned here.
-        let (dummy_tx, _) = unbounded::<ParseRequest>();
+        let (dummy_tx, _) = unbounded::<ParseMessage>();
         let _ = std::mem::replace(&mut self.tx, dummy_tx);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -318,6 +371,20 @@ pub struct SourceState {
     pub last_galley: Option<Arc<egui::Galley>>,
     pub galley_pos: egui::Pos2,
     pub galley_rev: u64,
+    /// Per-source-line heights (including wrapped rows) for the visible-window
+    /// source editor, and their cumulative tops (`line_tops[i]` is the y offset
+    /// of line `i`; `line_tops` has `line_heights.len() + 1` entries).
+    pub line_heights: Vec<f32>,
+    pub line_tops: Vec<f32>,
+    /// Inputs the line-height layout was computed for.
+    pub heights_rev: u64,
+    pub heights_parsed_rev: u64,
+    pub heights_wrap_bits: u32,
+    pub heights_size_bits: u32,
+    pub heights_dark: bool,
+    pub heights_style_key: u64,
+    /// Cache of per-block wrapped line heights keyed by content hash + length.
+    pub block_heights: crate::views::source::BlockHeightCache,
 }
 
 impl SourceState {
@@ -346,6 +413,15 @@ impl SourceState {
             last_galley: None,
             galley_pos: egui::Pos2::ZERO,
             galley_rev: u64::MAX,
+            line_heights: Vec::new(),
+            line_tops: Vec::new(),
+            heights_rev: u64::MAX,
+            heights_parsed_rev: u64::MAX,
+            heights_wrap_bits: 0,
+            heights_size_bits: 0,
+            heights_dark: false,
+            heights_style_key: u64::MAX,
+            block_heights: HashMap::new(),
         }
     }
 }
@@ -363,9 +439,6 @@ pub struct PreviewState {
     pub height_cache: HashMap<usize, f32>,
     pub last_layout_width: f32,
     pub last_rev: u64,
-    /// Text mirror of the document for the preview (kept in sync by revision).
-    pub text: std::sync::Arc<String>,
-    pub text_rev: u64,
     /// Layout positions of top-level blocks from the last frame:
     /// (start byte, top in content coords, height).
     pub positions: Vec<(usize, f32, f32)>,
@@ -386,8 +459,6 @@ impl Default for PreviewState {
             height_cache: HashMap::new(),
             last_layout_width: 0.0,
             last_rev: u64::MAX,
-            text: std::sync::Arc::new(String::new()),
-            text_rev: u64::MAX,
             positions: Vec::new(),
             measured_rev: u64::MAX,
             measured_key: u64::MAX,
@@ -406,8 +477,15 @@ pub struct OpenDoc {
     pub doc: Document,
     pub title: String,
     pub parsed: Arc<ParsedDoc>,
+    /// Only this snapshot is safe to index with byte ranges from `parsed`.
+    pub parsed_text: Arc<String>,
     pub parsed_rev: u64,
     pub parse_pending: bool,
+    pub parse_started: Instant,
+    /// Revision most recently handed to the background parser, so repeated
+    /// refresh calls while a parse is pending do not copy the document text
+    /// and enqueue the same revision again.
+    pub parse_requested_rev: u64,
     pub stats: DocStats,
     pub source: SourceState,
     pub visual: VisualState,
@@ -482,8 +560,11 @@ impl OpenDoc {
             doc,
             title,
             parsed,
+            parsed_text: Arc::new(text.to_owned()),
             parsed_rev: revision,
             parse_pending: false,
+            parse_started: Instant::now(),
+            parse_requested_rev: revision,
             stats,
             source: SourceState::new(text, revision),
             visual: VisualState::default(),
@@ -531,6 +612,9 @@ impl OpenDoc {
             self.parse_pending = false;
             return;
         }
+        if self.parse_pending && self.parse_requested_rev == rev {
+            return;
+        }
         let len = self.doc.len_bytes();
         if len <= SYNC_PARSE_LIMIT {
             let mut text = String::new();
@@ -538,12 +622,18 @@ impl OpenDoc {
             self.parsed = Arc::new(parse_markdown(&text));
             self.parsed_rev = rev;
             self.stats = doc_stats(&text);
+            self.parsed_text = Arc::new(text);
             self.parse_pending = false;
+            self.parse_requested_rev = rev;
         } else {
             let mut text = String::new();
             self.doc.write_to(&mut text);
             service.request(self.doc.id, rev, text);
+            if !self.parse_pending {
+                self.parse_started = Instant::now();
+            }
             self.parse_pending = true;
+            self.parse_requested_rev = rev;
         }
     }
 
@@ -552,16 +642,15 @@ impl OpenDoc {
         if result.doc_id != self.doc.id {
             return false;
         }
-        if result.revision <= self.parsed_rev || result.revision > self.doc.revision() {
+        if result.revision <= self.parsed_rev || result.revision != self.doc.revision() {
             return false;
         }
         self.parsed = result.parsed;
+        self.parsed_text = result.text;
         self.parsed_rev = result.revision;
         self.stats = result.stats;
-        self.parse_pending = result.revision != self.doc.revision();
-        if self.parse_pending {
-            // A newer revision arrived while parsing; the app will request it.
-        }
+        self.parse_pending = false;
+        self.parse_requested_rev = result.revision;
         true
     }
 
@@ -597,12 +686,23 @@ impl OpenDoc {
                 self.source.mirror_rev = rev;
             }
         }
-        self.source.line_count = self.source.mirror.split('\n').count().max(1);
-        self.source.line_starts = seemd_core::text::line_starts(&self.source.mirror);
+        self.refresh_source_line_index();
         crate::rich::trim_code_cache(&mut self.source.code_cache, self.parsed.blocks.len());
         let len = self.source.mirror.len();
         self.source.cursor =
             seemd_core::text::floor_char_boundary(&self.source.mirror, self.source.cursor.min(len));
+    }
+
+    /// Refresh the source line index, reusing the parsed document's line
+    /// starts when the parse matches the mirrored text (avoids a second full
+    /// scan on every edit), and otherwise scanning the mirror.
+    pub fn refresh_source_line_index(&mut self) {
+        if self.parsed_is_current() && self.parsed.source_len == self.source.mirror.len() {
+            self.source.line_starts = self.parsed.lines.clone();
+        } else {
+            self.source.line_starts = seemd_core::text::line_starts(&self.source.mirror);
+        }
+        self.source.line_count = self.source.line_starts.len().max(1);
     }
 
     /// Build a recovery snapshot for this document.
@@ -714,6 +814,7 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use seemd_core::Transaction;
     use std::time::Duration;
 
     fn snapshot(key: &str, text: &str) -> RecoverySnapshot {
@@ -781,5 +882,82 @@ mod tests {
         svc.request(snapshot("a", "alpha 2"));
         assert!(wait_for(&store, "a", "alpha 2"));
         assert!(wait_for(&store, "b", "beta"));
+    }
+
+    fn receive_parse(service: &ParseService) -> ParseResult {
+        for _ in 0..600 {
+            if let Some(result) = service.try_recv() {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for parse result");
+    }
+
+    #[test]
+    fn parse_service_incremental_revisions_match_full_parse() {
+        let mut text = String::new();
+        while text.len() < SYNC_PARSE_LIMIT + 1024 {
+            text.push_str("## Section\n\nParagraph text with **bold** and *italic*.\n\n");
+        }
+        let service = ParseService::start();
+        service.request(7, 1, text.clone());
+        let first = receive_parse(&service);
+        assert_eq!(first.revision, 1);
+        assert_eq!(*first.parsed, parse_markdown(&text));
+        assert_eq!(first.stats, doc_stats(&text));
+
+        let needle = "Paragraph text with";
+        let at = text.find(needle).unwrap() + needle.len();
+        text.insert_str(at, " edited");
+        service.request(7, 2, text.clone());
+        let second = receive_parse(&service);
+        assert_eq!(second.revision, 2);
+        assert_eq!(*second.parsed, parse_markdown(&text));
+        assert_eq!(second.stats, doc_stats(&text));
+
+        text.push_str("tail");
+        service.request(7, 3, text.clone());
+        let third = receive_parse(&service);
+        assert_eq!(third.revision, 3);
+        assert_eq!(*third.parsed, parse_markdown(&text));
+
+        service.forget(7);
+        let fresh = "# Replacement\n\nCompletely different text.\n";
+        service.request(7, 4, fresh.to_string());
+        let fourth = receive_parse(&service);
+        assert_eq!(fourth.revision, 4);
+        assert_eq!(*fourth.parsed, parse_markdown(fresh));
+    }
+
+    #[test]
+    fn source_line_index_reuses_current_parse_lines() {
+        let mut open = OpenDoc::new_untitled("# A\n\npara\n");
+        let service = ParseService::start();
+        let edit = Transaction::new("edit").edit(seemd_core::TextEdit::insert(0, "x"));
+        open.doc.apply(edit).unwrap();
+        let mut text = String::new();
+        open.doc.write_to(&mut text);
+        open.source.mirror = text;
+        open.source.mirror_rev = open.doc.revision();
+        open.refresh_parse(&service);
+        assert!(open.parsed_is_current());
+        open.refresh_source_line_index();
+        assert_eq!(open.source.line_starts, open.parsed.lines);
+        assert_eq!(open.source.line_count, open.parsed.lines.len());
+
+        // With a stale parse the index still falls back to scanning the mirror.
+        let edit = Transaction::new("edit").edit(seemd_core::TextEdit::insert(0, "y"));
+        open.doc.apply(edit).unwrap();
+        let mut text = String::new();
+        open.doc.write_to(&mut text);
+        open.source.mirror = text;
+        open.source.mirror_rev = open.doc.revision();
+        assert!(!open.parsed_is_current());
+        open.refresh_source_line_index();
+        assert_eq!(
+            open.source.line_starts,
+            seemd_core::text::line_starts(&open.source.mirror)
+        );
     }
 }

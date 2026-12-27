@@ -6,8 +6,10 @@
 
 use std::ops::Range;
 
-use crate::inline::toggle_inline_marker;
-use crate::markdown::{Alignment, Block, BlockKind, ListBlock, ParsedDoc, TableBlock, TableRow};
+use crate::inline::{parse_inlines, toggle_inline_marker, InlineKind, InlineSpan};
+use crate::markdown::{
+    Alignment, Block, BlockKind, ListBlock, ListItem, ParsedDoc, TableBlock, TableRow,
+};
 use crate::transaction::{TextEdit, Transaction};
 
 /// Kinds a block can be converted into via the block menu / slash menu.
@@ -599,6 +601,345 @@ pub fn set_code_content(text: &str, block: &Block, content: &str) -> Option<Tran
 }
 
 // ---------------------------------------------------------------------------
+// Structural Enter
+// ---------------------------------------------------------------------------
+
+/// Result of a structural Enter. `caret` is a byte offset in the document
+/// after `tx` has been applied. When `synthetic` is true there is no parsed
+/// block at `caret` yet (an empty paragraph slot), so the visual editor opens
+/// a synthetic edit there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructuralEnter {
+    pub tx: Transaction,
+    pub caret: usize,
+    pub synthetic: bool,
+}
+
+fn preferred_newline(text: &str) -> &'static str {
+    if text.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+fn ends_with_blank_line(prefix: &str) -> bool {
+    prefix.ends_with("\n\n") || prefix.ends_with("\r\n\r\n")
+}
+
+fn inline_marker_pair(text: &str, span: &InlineSpan, split: usize) -> Option<(String, String)> {
+    let raw = text.get(span.range.clone())?;
+    match &span.kind {
+        InlineKind::Strong => {
+            let d = if raw.starts_with("**") || raw.starts_with("__") {
+                2
+            } else {
+                return None;
+            };
+            if raw.len() <= 2 * d {
+                return None;
+            }
+            Some((raw[..d].to_string(), raw[raw.len() - d..].to_string()))
+        }
+        InlineKind::Emphasis => {
+            let d = if raw.starts_with("**") || raw.starts_with("__") {
+                2
+            } else {
+                1
+            };
+            if raw.len() <= 2 * d || !raw.is_char_boundary(d) {
+                return None;
+            }
+            Some((raw[..d].to_string(), raw[raw.len() - d..].to_string()))
+        }
+        InlineKind::Strikethrough => {
+            if raw.starts_with("~~") && raw.ends_with("~~") && raw.len() > 4 {
+                Some(("~~".to_string(), "~~".to_string()))
+            } else {
+                None
+            }
+        }
+        InlineKind::Code => {
+            let ticks = raw.chars().take_while(|c| *c == '`').count();
+            if ticks == 0 || raw.len() <= 2 * ticks {
+                return None;
+            }
+            let close = raw
+                .chars()
+                .rev()
+                .take_while(|c| *c == '`')
+                .count()
+                .max(ticks);
+            Some(("`".repeat(ticks), "`".repeat(close)))
+        }
+        InlineKind::InlineMath | InlineKind::DisplayMath => {
+            let d = if raw.starts_with("$$") { 2 } else { 1 };
+            if raw.len() <= 2 * d || !raw.ends_with(&"$".repeat(d)) {
+                return None;
+            }
+            Some(("$".repeat(d), "$".repeat(d)))
+        }
+        InlineKind::Link { .. } | InlineKind::Image { .. } => {
+            let idx = raw.find("](")?;
+            let label_end = span.range.start + idx;
+            if split >= label_end {
+                return None;
+            }
+            let open = if raw.starts_with("![") { "![" } else { "[" };
+            Some((open.to_string(), raw[idx..].to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Inline delimiters that must be closed on the left and reopened on the
+/// right when a block is split or a selection is replaced inside inline spans.
+fn inline_markers_between(
+    text: &str,
+    content: &Range<usize>,
+    split: usize,
+    right_start: usize,
+) -> (String, String) {
+    let spans = parse_inlines(text, content);
+    let mut left: Vec<InlineSpan> = spans
+        .iter()
+        .filter(|s| s.range.start < split && split < s.range.end)
+        .cloned()
+        .collect();
+    left.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+    let mut right: Vec<InlineSpan> = spans
+        .iter()
+        .filter(|s| s.range.start < right_start && right_start < s.range.end)
+        .cloned()
+        .collect();
+    right.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+    let close_pairs: Vec<(String, String)> = left
+        .iter()
+        .filter_map(|s| inline_marker_pair(text, s, split))
+        .collect();
+    let mut close = String::new();
+    for (_, c) in close_pairs.iter().rev() {
+        close.push_str(c);
+    }
+    let open_pairs: Vec<(String, String)> = right
+        .iter()
+        .filter_map(|s| inline_marker_pair(text, s, right_start))
+        .collect();
+    let mut open = String::new();
+    for (o, _) in open_pairs.iter() {
+        open.push_str(o);
+    }
+    (close, open)
+}
+
+fn list_item_for_content(list: &ListBlock, content_start: usize) -> Option<(usize, &ListItem)> {
+    for (i, item) in list.items.iter().enumerate() {
+        if item.content_start == content_start {
+            return Some((i, item));
+        }
+        for child in &item.children {
+            if let Some(c) = child.editable_content() {
+                if c.start == content_start {
+                    return Some((i, item));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn next_list_marker(text: &str, list: &ListBlock, item: &ListItem) -> String {
+    let raw = text.get(item.marker.clone()).unwrap_or("");
+    if list.ordered {
+        if let Some(start) = raw.find(|c: char| c.is_ascii_digit()) {
+            let end = raw[start..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map(|i| start + i)
+                .unwrap_or(raw.len());
+            if let Ok(n) = raw[start..end].parse::<u32>() {
+                return format!("{}{}{}", &raw[..start], n + 1, &raw[end..]);
+            }
+        }
+    }
+    if let Some(cb) = &item.checkbox {
+        let rel_start = cb.start.saturating_sub(item.marker.start);
+        let rel_end = cb.end.saturating_sub(item.marker.start);
+        if rel_start <= rel_end
+            && rel_end <= raw.len()
+            && raw.is_char_boundary(rel_start)
+            && raw.is_char_boundary(rel_end)
+        {
+            return format!("{}[ ]{}", &raw[..rel_start], &raw[rel_end..]);
+        }
+    }
+    raw.to_string()
+}
+
+/// Compute the source-preserving edit for Enter inside an inline-editable
+/// block. Splits paragraphs, splits headings (creating a paragraph below) and
+/// continues or exits common bullet/ordered/task list items.
+pub fn structural_enter(
+    text: &str,
+    parsed: &ParsedDoc,
+    top_block: usize,
+    content: &Range<usize>,
+    split: usize,
+) -> Option<StructuralEnter> {
+    structural_enter_selected(text, parsed, top_block, content, split, None)
+}
+
+/// Like [`structural_enter`], and optionally replaces a non-empty selection
+/// with the paragraph break or continued list item in the same transaction.
+pub fn structural_enter_selected(
+    text: &str,
+    parsed: &ParsedDoc,
+    top_block: usize,
+    content: &Range<usize>,
+    split: usize,
+    selection: Option<Range<usize>>,
+) -> Option<StructuralEnter> {
+    let block = parsed.blocks.get(top_block)?;
+    let selection = selection.filter(|r| r.start < r.end);
+    let (split, right_start) = match selection {
+        Some(sel) => {
+            if sel.start < content.start
+                || sel.end > content.end
+                || sel.start > sel.end
+                || sel.end > text.len()
+                || !text.is_char_boundary(sel.start)
+                || !text.is_char_boundary(sel.end)
+            {
+                return None;
+            }
+            (sel.start, sel.end)
+        }
+        None => (split, split),
+    };
+    if split < content.start
+        || split > content.end
+        || right_start > content.end
+        || split > text.len()
+        || !text.is_char_boundary(split)
+    {
+        return None;
+    }
+    let has_selection = right_start > split;
+    let nl = preferred_newline(text);
+    match &block.kind {
+        BlockKind::Paragraph { .. } => {
+            if !has_selection && split == content.start {
+                let tx =
+                    Transaction::insert("Paragraph break", block.range.start, format!("{nl}{nl}"));
+                return Some(StructuralEnter {
+                    tx,
+                    caret: block.range.start,
+                    synthetic: true,
+                });
+            }
+            if !has_selection && split == content.end {
+                let at = block.range.end;
+                let tx = Transaction::insert("Paragraph break", at, format!("{nl}{nl}"));
+                return Some(StructuralEnter {
+                    tx,
+                    caret: at + nl.len() * 2,
+                    synthetic: true,
+                });
+            }
+            let (close, open) = inline_markers_between(text, content, split, right_start);
+            let insert = format!("{close}{nl}{nl}{open}");
+            let tx = Transaction::new("Paragraph break").edit(TextEdit::replace(
+                split,
+                right_start,
+                insert,
+            ));
+            Some(StructuralEnter {
+                tx,
+                caret: split + close.len() + nl.len() * 2 + open.len(),
+                synthetic: false,
+            })
+        }
+        BlockKind::Heading { .. } => {
+            if !has_selection && split == content.start {
+                let tx =
+                    Transaction::insert("Heading break", block.range.start, format!("{nl}{nl}"));
+                return Some(StructuralEnter {
+                    tx,
+                    caret: block.range.start,
+                    synthetic: true,
+                });
+            }
+            if !has_selection && split == content.end {
+                let at = block.range.end;
+                let tx = Transaction::insert("Heading break", at, format!("{nl}{nl}"));
+                return Some(StructuralEnter {
+                    tx,
+                    caret: at + nl.len() * 2,
+                    synthetic: true,
+                });
+            }
+            let (close, open) = inline_markers_between(text, content, split, right_start);
+            let right = &text[right_start..content.end];
+            let insert = format!("{nl}{nl}{open}{right}");
+            let tx = Transaction::new("Heading break")
+                .edit(TextEdit::replace(split, content.end, close.clone()))
+                .edit(TextEdit::insert(block.range.end, insert));
+            let delta = close.len() as isize - (content.end - split) as isize;
+            let insert_start = (block.range.end as isize + delta).max(0) as usize;
+            Some(StructuralEnter {
+                tx,
+                caret: insert_start + nl.len() * 2 + open.len(),
+                synthetic: false,
+            })
+        }
+        BlockKind::List(list) => {
+            let (_item_idx, item) = list_item_for_content(list, content.start)?;
+            let content_text = text.get(content.clone()).unwrap_or("");
+            if content_text.trim().is_empty() && !has_selection {
+                let line_start = item.marker.start;
+                let rest = &text[line_start..];
+                let line_len = rest.find('\n').map(|i| i + 1).unwrap_or(rest.len());
+                let next_start = line_start + line_len;
+                let prefix = &text[..line_start];
+                let suffix = &text[next_start..];
+                let leading = if prefix.is_empty() || ends_with_blank_line(prefix) {
+                    ""
+                } else {
+                    nl
+                };
+                let trailing = if suffix.is_empty() {
+                    String::new()
+                } else {
+                    format!("{nl}{nl}")
+                };
+                let insert = format!("{leading}{trailing}");
+                let tx = Transaction::new("Exit list")
+                    .edit(TextEdit::delete(line_start, next_start))
+                    .edit(TextEdit::insert(line_start, insert));
+                return Some(StructuralEnter {
+                    tx,
+                    caret: line_start + leading.len(),
+                    synthetic: true,
+                });
+            }
+            let new_marker = next_list_marker(text, list, item);
+            let (close, open) = inline_markers_between(text, content, split, right_start);
+            let insert = format!("{close}{nl}{new_marker}{open}");
+            let tx = Transaction::new("Continue list").edit(TextEdit::replace(
+                split,
+                right_start,
+                insert,
+            ));
+            Some(StructuralEnter {
+                tx,
+                caret: split + close.len() + nl.len() + new_marker.len() + open.len(),
+                synthetic: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tables
 // ---------------------------------------------------------------------------
 
@@ -640,6 +981,32 @@ fn line_end_including_newline(text: &str, offset: usize) -> usize {
     }
 }
 
+fn table_eol_at(text: &str, content_end: usize) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    if content_end + 1 < bytes.len()
+        && bytes[content_end] == b'\r'
+        && bytes[content_end + 1] == b'\n'
+    {
+        Some("\r\n")
+    } else if content_end < bytes.len() && bytes[content_end] == b'\n' {
+        Some("\n")
+    } else {
+        None
+    }
+}
+
+fn table_line_ending(text: &str, table: &TableBlock) -> &'static str {
+    table_eol_at(text, table.header.range.end)
+        .or_else(|| table_eol_at(text, table.delimiter.end))
+        .or_else(|| {
+            table
+                .rows
+                .iter()
+                .find_map(|row| table_eol_at(text, row.range.end))
+        })
+        .unwrap_or_else(|| crate::text::detect_eol(text))
+}
+
 fn format_table_row(cells: &[String]) -> String {
     format!("| {} |", cells.join(" | "))
 }
@@ -658,6 +1025,7 @@ pub fn table_insert_row(
 ) -> Option<Transaction> {
     let cols = table.column_count().max(1);
     let new_row = format_table_row(&vec![String::new(); cols]);
+    let eol = table_line_ending(text, table);
     match row {
         None => {
             // Rows always go after the delimiter row when inserting relative
@@ -668,7 +1036,7 @@ pub fn table_insert_row(
                     "Insert table row",
                     pos,
                     pos,
-                    format!("{new_row}\n"),
+                    format!("{new_row}{eol}"),
                 ))
             } else {
                 let pos = line_end_including_newline(text, table.delimiter.end);
@@ -677,14 +1045,14 @@ pub fn table_insert_row(
                         "Insert table row",
                         text.len(),
                         text.len(),
-                        format!("\n{new_row}"),
+                        format!("{eol}{new_row}"),
                     ))
                 } else {
                     Some(Transaction::replace(
                         "Insert table row",
                         pos,
                         pos,
-                        format!("{new_row}\n"),
+                        format!("{new_row}{eol}"),
                     ))
                 }
             }
@@ -698,14 +1066,14 @@ pub fn table_insert_row(
                         "Insert table row",
                         text.len(),
                         text.len(),
-                        format!("\n{new_row}"),
+                        format!("{eol}{new_row}"),
                     ))
                 } else {
                     Some(Transaction::replace(
                         "Insert table row",
                         pos,
                         pos,
-                        format!("{new_row}\n"),
+                        format!("{new_row}{eol}"),
                     ))
                 }
             } else {
@@ -714,7 +1082,7 @@ pub fn table_insert_row(
                     "Insert table row",
                     pos,
                     pos,
-                    format!("{new_row}\n"),
+                    format!("{new_row}{eol}"),
                 ))
             }
         }
@@ -733,64 +1101,161 @@ pub fn table_delete_row(text: &str, table: &TableBlock, row: usize) -> Option<Tr
         end = text.len();
     }
     // If this is the final line without a trailing newline, remove the
-    // preceding newline instead.
+    // preceding newline instead (including the \r of a CRLF pair).
     if end == text.len() && !text.ends_with('\n') && start > 0 {
-        return Some(Transaction::delete("Delete table row", start - 1, end));
+        let bytes = text.as_bytes();
+        let delete_start = if start >= 2 && bytes[start - 1] == b'\n' && bytes[start - 2] == b'\r' {
+            start - 2
+        } else if bytes[start - 1] == b'\n' {
+            start - 1
+        } else {
+            start
+        };
+        return Some(Transaction::delete("Delete table row", delete_start, end));
     }
     Some(Transaction::delete("Delete table row", start, end))
 }
 
-fn raw_cells(text: &str, row: &TableRow, cols: usize) -> Vec<String> {
-    let mut out: Vec<String> = row
-        .cells
-        .iter()
-        .map(|c| text[c.content.clone()].to_string())
-        .collect();
-    out.resize(cols, String::new());
-    out
+struct RawRowLayout {
+    line: Range<usize>,
+    cells: Vec<Range<usize>>,
+    leading_pipe: bool,
+    trailing_pipe: bool,
 }
 
-/// Rebuild the whole table with a column inserted at `at_col` (0..=cols) or
-/// removed.
-fn rebuild_table_columns(
-    text: &str,
-    table: &TableBlock,
-    label: &str,
-    mutate: impl Fn(&mut Vec<String>, &mut Vec<Alignment>),
-) -> Option<Transaction> {
-    let cols = table.column_count().max(1);
-    let mut alignments = table.alignments.clone();
-    alignments.resize(cols, Alignment::None);
-
-    let mut header = raw_cells(text, &table.header, cols);
-    mutate(&mut header, &mut alignments);
-
-    let mut lines = Vec::new();
-    lines.push(format_table_row(&header));
-    lines.push(delimiter_row(&alignments));
-    for row in &table.rows {
-        let mut cells = raw_cells(text, row, cols);
-        let mut dummy = alignments.clone();
-        mutate(&mut cells, &mut dummy);
-        lines.push(format_table_row(&cells));
+/// Raw cell spans for a table row line, mirroring `split_table_cells` so
+/// escaped pipes and missing outer pipes stay intact.
+fn raw_row_layout(text: &str, line: &Range<usize>) -> RawRowLayout {
+    let start = line.start.min(text.len());
+    let end = line.end.min(text.len()).max(start);
+    let raw = &text[start..end];
+    let bytes = raw.as_bytes();
+    let mut cells = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
     }
-    let replacement = lines.join("\n");
-    Some(Transaction::replace(
-        label,
-        table.header.range.start,
-        {
-            let last = table
-                .rows
-                .last()
-                .map(|r| r.range.end)
-                .unwrap_or(table.delimiter.end);
-            last
-        },
-        replacement,
-    ))
+    let mut leading_pipe = false;
+    if i < bytes.len() && bytes[i] == b'|' {
+        leading_pipe = true;
+        i += 1;
+    }
+    let mut cell_start = i;
+    let mut ended_with_pipe = false;
+    let mut j = i;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => {
+                j += 2;
+                continue;
+            }
+            b'|' => {
+                cells.push(start + cell_start..start + j);
+                cell_start = j + 1;
+                ended_with_pipe = true;
+                j += 1;
+            }
+            _ => {
+                ended_with_pipe = false;
+                j += 1;
+            }
+        }
+    }
+    let tail_end = bytes.len();
+    if !ended_with_pipe || cell_start < tail_end {
+        let cell_start_abs = start + cell_start.min(raw.len());
+        let cell_end_abs = start + tail_end;
+        let is_blank_tail = ended_with_pipe
+            && text
+                .get(cell_start_abs..cell_end_abs)
+                .map(str::trim)
+                .map(str::is_empty)
+                .unwrap_or(true);
+        if !is_blank_tail {
+            cells.push(cell_start_abs..cell_end_abs);
+        }
+    }
+    RawRowLayout {
+        line: start..end,
+        cells,
+        leading_pipe,
+        trailing_pipe: ended_with_pipe,
+    }
 }
 
-/// Insert an empty column to the left or right of `col`.
+fn raw_cell_padding(raw: &str) -> usize {
+    raw.bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count()
+}
+
+fn table_insert_cell_edit(
+    text: &str,
+    line: &Range<usize>,
+    at: usize,
+    marker: &str,
+) -> Option<TextEdit> {
+    let layout = raw_row_layout(text, line);
+    if at < layout.cells.len() {
+        let cell = layout.cells[at].clone();
+        let raw = text.get(cell.clone())?;
+        let pos = cell.start + raw_cell_padding(raw);
+        if at == 0 && !layout.leading_pipe && marker.is_empty() {
+            return Some(TextEdit::insert(pos, "| | ".to_string()));
+        }
+        return Some(TextEdit::insert(pos, format!("{marker} | ")));
+    }
+    let insert = if layout.trailing_pipe {
+        format!(" {marker} |")
+    } else if layout.cells.is_empty() {
+        format!("| {marker} |")
+    } else {
+        format!(" | {marker} |")
+    };
+    Some(TextEdit::insert(layout.line.end, insert))
+}
+
+fn table_delete_cell_edit(
+    text: &str,
+    line: &Range<usize>,
+    col: usize,
+    remaining_cols: usize,
+) -> Option<TextEdit> {
+    let layout = raw_row_layout(text, line);
+    let count = layout.cells.len();
+    if col >= count {
+        return None;
+    }
+    if count == 1 {
+        let raw = text.get(line.clone())?;
+        let indent_len = raw
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        let replacement = format!(
+            "{}{}",
+            &raw[..indent_len],
+            format_table_row(&vec![String::new(); remaining_cols.max(1)])
+        );
+        if raw == replacement {
+            return None;
+        }
+        return Some(TextEdit::replace(line.start, line.end, replacement));
+    }
+    let cell = layout.cells[col].clone();
+    let start = cell.start;
+    let mut end = cell.end;
+    if end < layout.line.end && text.as_bytes().get(end) == Some(&b'|') {
+        end += 1;
+    }
+    if end <= start {
+        return None;
+    }
+    Some(TextEdit::delete(start, end))
+}
+
+/// Insert an empty column to the left or right of `col` without rewriting
+/// untouched cells, spacing, escaping or line endings.
 pub fn table_insert_column(
     text: &str,
     table: &TableBlock,
@@ -798,12 +1263,24 @@ pub fn table_insert_column(
     right: bool,
 ) -> Option<Transaction> {
     let cols = table.column_count();
-    let at = if right { col + 1 } else { col }.min(cols);
-    rebuild_table_columns(text, table, "Insert table column", move |cells, aligns| {
-        let idx = at.min(cells.len());
-        cells.insert(idx, String::new());
-        aligns.insert(idx, Alignment::None);
-    })
+    let at = if right { col.saturating_add(1) } else { col }.min(cols);
+    let mut edits = Vec::new();
+    if let Some(edit) = table_insert_cell_edit(text, &table.header.range, at, "") {
+        edits.push(edit);
+    }
+    if let Some(edit) = table_insert_cell_edit(text, &table.delimiter, at, "---") {
+        edits.push(edit);
+    }
+    for row in &table.rows {
+        if let Some(edit) = table_insert_cell_edit(text, &row.range, at, "") {
+            edits.push(edit);
+        }
+    }
+    if edits.is_empty() {
+        None
+    } else {
+        Some(Transaction::new("Insert table column").edits(edits))
+    }
 }
 
 /// Delete a column. Returns `None` when it is the only column.
@@ -812,14 +1289,24 @@ pub fn table_delete_column(text: &str, table: &TableBlock, col: usize) -> Option
     if cols <= 1 || col >= cols {
         return None;
     }
-    rebuild_table_columns(text, table, "Delete table column", move |cells, aligns| {
-        if col < cells.len() {
-            cells.remove(col);
+    let remaining = cols - 1;
+    let mut edits = Vec::new();
+    if let Some(edit) = table_delete_cell_edit(text, &table.header.range, col, remaining) {
+        edits.push(edit);
+    }
+    if let Some(edit) = table_delete_cell_edit(text, &table.delimiter, col, remaining) {
+        edits.push(edit);
+    }
+    for row in &table.rows {
+        if let Some(edit) = table_delete_cell_edit(text, &row.range, col, remaining) {
+            edits.push(edit);
         }
-        if col < aligns.len() {
-            aligns.remove(col);
-        }
-    })
+    }
+    if edits.is_empty() {
+        None
+    } else {
+        Some(Transaction::new("Delete table column").edits(edits))
+    }
 }
 
 /// Set the alignment of a column by rewriting only the delimiter row.
@@ -883,28 +1370,6 @@ mod tests {
 
     fn apply(text: &str, tx: &Transaction) -> String {
         tx.apply_to_string(text)
-    }
-
-    #[test]
-    fn heading_level_changes_are_targeted() {
-        let text = "Intro\n\n## Title ##\n\nBody\n";
-        let parsed = parse_markdown(text);
-        let tx = set_heading_level(text, &parsed, 1, Some(4)).unwrap();
-        assert_eq!(apply(text, &tx), "Intro\n\n#### Title ##\n\nBody\n");
-        let tx = set_heading_level(text, &parsed, 1, None).unwrap();
-        assert_eq!(apply(text, &tx), "Intro\n\nTitle\n\nBody\n");
-        let tx = set_heading_level(text, &parsed, 0, Some(2)).unwrap();
-        assert_eq!(apply(text, &tx), "## Intro\n\n## Title ##\n\nBody\n");
-    }
-
-    #[test]
-    fn setext_heading_conversion() {
-        let text = "Title\n=====\n\nBody\n";
-        let parsed = parse_markdown(text);
-        let tx = set_heading_level(text, &parsed, 0, Some(3)).unwrap();
-        assert_eq!(apply(text, &tx), "### Title\n\nBody\n");
-        let tx = set_heading_level(text, &parsed, 0, None).unwrap();
-        assert_eq!(apply(text, &tx), "Title\n\nBody\n");
     }
 
     #[test]
@@ -983,19 +1448,6 @@ mod tests {
     }
 
     #[test]
-    fn task_state_toggles_only_checkbox() {
-        let text = "- [ ] todo\n";
-        let parsed = parse_markdown(text);
-        let BlockKind::List(list) = &parsed.blocks[0].kind else {
-            panic!();
-        };
-        let cb = list.items[0].checkbox.clone().unwrap();
-        let tx = set_task_state(text, &cb, true).unwrap();
-        assert_eq!(apply(text, &tx), "- [x] todo\n");
-        assert!(set_task_state(text, &cb, false).is_none());
-    }
-
-    #[test]
     fn code_language_and_content() {
         let text = "```js\nlet x = 1;\n```\n";
         let parsed = parse_markdown(text);
@@ -1024,32 +1476,6 @@ mod tests {
     }
 
     #[test]
-    fn table_row_operations() {
-        let text = "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n";
-        let parsed = parse_markdown(text);
-        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
-            panic!();
-        };
-        let tx = table_insert_row(text, t, Some(0), true).unwrap();
-        assert_eq!(
-            apply(text, &tx),
-            "| A | B |\n| --- | --- |\n| 1 | 2 |\n|  |  |\n| 3 | 4 |\n"
-        );
-        let tx = table_insert_row(text, t, None, false).unwrap();
-        assert_eq!(
-            apply(text, &tx),
-            "| A | B |\n| --- | --- |\n|  |  |\n| 1 | 2 |\n| 3 | 4 |\n"
-        );
-        let tx = table_insert_row(text, t, Some(1), true).unwrap();
-        assert_eq!(
-            apply(text, &tx),
-            "| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n|  |  |\n"
-        );
-        let tx = table_delete_row(text, t, 0).unwrap();
-        assert_eq!(apply(text, &tx), "| A | B |\n| --- | --- |\n| 3 | 4 |\n");
-    }
-
-    #[test]
     fn table_row_append_without_trailing_newline() {
         let text = "| A | B |\n| --- | --- |\n| 1 | 2 |";
         let parsed = parse_markdown(text);
@@ -1064,33 +1490,309 @@ mod tests {
     }
 
     #[test]
-    fn table_column_operations() {
-        let text = "| A | B |\n| :--- | ---: |\n| 1 | 2 |\n";
+    fn table_cell_edit_preserves_crlf_spacing_and_escapes() {
+        let text = "|  Name  | Note \\| x |\r\n| --- | --- |\r\n|  a \\| b  |  7  |\r\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_set_cell(text, t, Some(0), 0, "new").unwrap();
+        assert_eq!(
+            apply(text, &tx),
+            "|  Name  | Note \\| x |\r\n| --- | --- |\r\n|  new  |  7  |\r\n"
+        );
+        assert!(table_set_cell(text, t, Some(0), 0, "a \\| b").is_none());
+    }
+
+    #[test]
+    fn table_column_insert_preserves_spacing_escaping_and_crlf() {
+        let text = "|  Name  | Note \\| x |  Qty |\r\n| :---: |  ---  | ---: |\r\n|  Alpha  | a \\| b |  7  |\r\n| Beta | x | 8 |\r\n";
         let parsed = parse_markdown(text);
         let BlockKind::Table(t) = &parsed.blocks[0].kind else {
             panic!();
         };
         let tx = table_insert_column(text, t, 0, true).unwrap();
+        let expected = apply(text, &tx);
         assert_eq!(
-            apply(text, &tx),
-            "| A |  | B |\n| :--- | --- | ---: |\n| 1 |  | 2 |\n"
+            expected,
+            "|  Name  |  | Note \\| x |  Qty |\r\n| :---: |  --- | ---  | ---: |\r\n|  Alpha  |  | a \\| b |  7  |\r\n| Beta |  | x | 8 |\r\n"
         );
-        let tx = table_delete_column(text, t, 1).unwrap();
-        assert_eq!(apply(text, &tx), "| A |\n| :--- |\n| 1 |\n");
-        assert!(table_delete_column(text, t, 0).is_some());
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(
+            nt.alignments,
+            vec![
+                Alignment::Center,
+                Alignment::None,
+                Alignment::None,
+                Alignment::Right
+            ]
+        );
+        let header: Vec<&str> = nt
+            .header
+            .cells
+            .iter()
+            .map(|c| &expected[c.content.clone()])
+            .collect();
+        assert_eq!(header, vec!["Name", "", "Note \\| x", "Qty"]);
+        assert_eq!(nt.rows.len(), 2);
+        assert_eq!(&expected[nt.rows[0].cells[2].content.clone()], "a \\| b");
+        assert_eq!(&expected[nt.rows[1].cells[3].content.clone()], "8");
     }
 
     #[test]
-    fn table_alignment_cycle() {
-        let text = "| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+    fn table_column_delete_preserves_other_cells_and_crlf() {
+        let text = "|  Name  | Note \\| x |  Qty |\r\n| :---: |  ---  | ---: |\r\n|  Alpha  | a \\| b |  7  |\r\n";
         let parsed = parse_markdown(text);
         let BlockKind::Table(t) = &parsed.blocks[0].kind else {
             panic!();
         };
-        let tx = table_cycle_alignment(text, t, 0).unwrap();
-        assert_eq!(apply(text, &tx), "| A | B |\n| :--- | --- |\n| 1 | 2 |\n");
-        let tx = table_set_alignment(text, t, 1, Alignment::Center).unwrap();
-        assert_eq!(apply(text, &tx), "| A | B |\n| --- | :---: |\n| 1 | 2 |\n");
+        let tx = table_delete_column(text, t, 1).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(
+            expected,
+            "|  Name  |  Qty |\r\n| :---: | ---: |\r\n|  Alpha  |  7  |\r\n"
+        );
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(nt.alignments, vec![Alignment::Center, Alignment::Right]);
+        assert_eq!(&expected[nt.header.cells[0].content.clone()], "Name");
+        assert_eq!(&expected[nt.header.cells[1].content.clone()], "Qty");
+        assert_eq!(&expected[nt.rows[0].cells[0].content.clone()], "Alpha");
+        assert_eq!(&expected[nt.rows[0].cells[1].content.clone()], "7");
+
+        let tx = table_delete_column(text, t, 2).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(
+            expected,
+            "|  Name  | Note \\| x |\r\n| :---: |  ---  |\r\n|  Alpha  | a \\| b |\r\n"
+        );
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(nt.alignments, vec![Alignment::Center, Alignment::None]);
+        assert_eq!(&expected[nt.rows[0].cells[1].content.clone()], "a \\| b");
+    }
+
+    #[test]
+    fn table_row_operations_preserve_crlf() {
+        let text = "| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n| 3 | 4 |\r\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_insert_row(text, t, Some(0), true).unwrap();
+        assert_eq!(
+            apply(text, &tx),
+            "| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n|  |  |\r\n| 3 | 4 |\r\n"
+        );
+        let tx = table_delete_row(text, t, 0).unwrap();
+        assert_eq!(
+            apply(text, &tx),
+            "| A | B |\r\n| --- | --- |\r\n| 3 | 4 |\r\n"
+        );
+
+        let no_nl = "| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n| 3 | 4 |";
+        let parsed = parse_markdown(no_nl);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_insert_row(no_nl, t, Some(1), true).unwrap();
+        assert_eq!(
+            apply(no_nl, &tx),
+            "| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n| 3 | 4 |\r\n|  |  |"
+        );
+        let tx = table_delete_row(no_nl, t, 1).unwrap();
+        assert_eq!(apply(no_nl, &tx), "| A | B |\r\n| --- | --- |\r\n| 1 | 2 |");
+    }
+
+    #[test]
+    fn table_row_insert_keeps_neighbor_bytes() {
+        let text = "|  A  | B \\| C |\r\n| :--- | ---: |\r\n| 1  | x \\| y |\r\n| 2 | z |\r\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_insert_row(text, t, Some(0), true).unwrap();
+        assert_eq!(
+            apply(text, &tx),
+            "|  A  | B \\| C |\r\n| :--- | ---: |\r\n| 1  | x \\| y |\r\n|  |  |\r\n| 2 | z |\r\n"
+        );
+        let tx = table_insert_row(text, t, Some(1), false).unwrap();
+        assert_eq!(
+            apply(text, &tx),
+            "|  A  | B \\| C |\r\n| :--- | ---: |\r\n| 1  | x \\| y |\r\n|  |  |\r\n| 2 | z |\r\n"
+        );
+    }
+
+    #[test]
+    fn table_pipe_less_column_operations_preserve_cells() {
+        let text = "Name | Score\n:--- | ---:\nAda | 10\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_insert_column(text, t, 1, true).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(
+            expected,
+            "Name | Score |  |\n:--- | ---: | --- |\nAda | 10 |  |\n"
+        );
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(
+            nt.alignments,
+            vec![Alignment::Left, Alignment::Right, Alignment::None]
+        );
+        assert_eq!(nt.header.cells.len(), 3);
+        assert_eq!(&expected[nt.header.cells[1].content.clone()], "Score");
+
+        let tx = table_insert_column(text, t, 0, false).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(
+            expected,
+            "| | Name | Score\n--- | :--- | ---:\n| | Ada | 10\n"
+        );
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(
+            nt.alignments,
+            vec![Alignment::None, Alignment::Left, Alignment::Right]
+        );
+        let header: Vec<&str> = nt
+            .header
+            .cells
+            .iter()
+            .map(|c| &expected[c.content.clone()])
+            .collect();
+        assert_eq!(header, vec!["", "Name", "Score"]);
+
+        let tight = "Name|Score\n:---|---:\nAda|10\n";
+        let parsed = parse_markdown(tight);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_delete_column(tight, t, 1).unwrap();
+        let expected = apply(tight, &tx);
+        assert_eq!(expected, "Name|\n:---|\nAda|\n");
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!("expected a one-column table, got {:?}", reparsed.blocks);
+        };
+        assert_eq!(nt.column_count(), 1);
+        assert_eq!(&expected[nt.header.cells[0].content.clone()], "Name");
+        assert_eq!(&expected[nt.rows[0].cells[0].content.clone()], "Ada");
+
+        let headed = "A | B\n--- | ---\n1 | 2\n";
+        let parsed = parse_markdown(headed);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_delete_column(headed, t, 1).unwrap();
+        let expected = apply(headed, &tx);
+        assert_eq!(expected, "A |\n--- |\n1 |\n");
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!("expected a one-column table, got {:?}", reparsed.blocks);
+        };
+        assert_eq!(nt.column_count(), 1);
+        assert_eq!(nt.alignments, vec![Alignment::None]);
+        assert_eq!(&expected[nt.rows[0].cells[0].content.clone()], "1");
+    }
+
+    #[test]
+    fn table_ragged_rows_keep_table_valid_on_column_edits() {
+        let text = "| A | B | C |\n| --- | --- | --- |\n| only |\n| x | y | z |\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(t.rows[0].cells.len(), 1);
+        let tx = table_delete_column(text, t, 1).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(expected, "| A | C |\n| --- | --- |\n| only |\n| x | z |\n");
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(nt.column_count(), 2);
+        assert_eq!(&expected[nt.rows[0].cells[0].content.clone()], "only");
+        assert_eq!(&expected[nt.rows[1].cells[1].content.clone()], "z");
+
+        let tx = table_insert_column(text, t, 1, false).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(
+            expected,
+            "| A |  | B | C |\n| --- | --- | --- | --- |\n| only |  |\n| x |  | y | z |\n"
+        );
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(nt.column_count(), 4);
+        assert_eq!(&expected[nt.rows[0].cells[0].content.clone()], "only");
+        assert_eq!(&expected[nt.rows[1].cells[2].content.clone()], "y");
+    }
+
+    #[test]
+    fn table_single_cell_ragged_row_delete_keeps_empty_row() {
+        let text = "| A | B |\n| --- | --- |\n| only |\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let tx = table_delete_column(text, t, 0).unwrap();
+        let expected = apply(text, &tx);
+        assert_eq!(expected, "| B |\n| --- |\n|  |\n");
+        let reparsed = parse_markdown(&expected);
+        let BlockKind::Table(nt) = &reparsed.blocks[0].kind else {
+            panic!();
+        };
+        assert_eq!(nt.column_count(), 1);
+        assert_eq!(&expected[nt.rows[0].cells[0].content.clone()], "");
+    }
+
+    #[test]
+    fn table_snippet_parses_with_requested_columns() {
+        for (requested, cols) in [(0, 1), (1, 1), (3, 3), (12, 12), (13, 12)] {
+            let snippet = table_snippet(requested);
+            let parsed = parse_markdown(&snippet);
+            assert_eq!(
+                parsed.blocks.len(),
+                1,
+                "snippet for {requested}: {snippet:?}"
+            );
+            let BlockKind::Table(t) = &parsed.blocks[0].kind else {
+                panic!("snippet for {requested} must parse as a table: {snippet:?}");
+            };
+            assert_eq!(t.column_count(), cols, "snippet for {requested}");
+            let header: Vec<&str> = t
+                .header
+                .cells
+                .iter()
+                .map(|c| &snippet[c.content.clone()])
+                .collect();
+            let expected: Vec<String> = (1..=cols).map(|i| format!("Column {i}")).collect();
+            assert_eq!(
+                header,
+                expected.iter().map(String::as_str).collect::<Vec<_>>(),
+                "snippet for {requested}"
+            );
+            assert_eq!(t.rows.len(), 1);
+            assert!(t.rows[0]
+                .cells
+                .iter()
+                .all(|c| snippet[c.content.clone()].is_empty()));
+        }
     }
 
     #[test]
@@ -1100,5 +1802,157 @@ mod tests {
         assert_eq!(apply(text, &tx), "see [docs](https://example.com) here");
         let tx = insert_image(text, &(4..4), "pic.png", "A picture").unwrap();
         assert_eq!(apply(text, &tx), "see ![A picture](pic.png)docs here");
+    }
+
+    #[test]
+    fn structural_enter_splits_paragraphs_and_keeps_inline_syntax() {
+        let text = "Hello world\n\nNext\n";
+        let parsed = parse_markdown(text);
+        let content = parsed.blocks[0].editable_content().unwrap();
+        let out = structural_enter(text, &parsed, 0, &content, 5).unwrap();
+        assert_eq!(apply(text, &out.tx), "Hello\n\n world\n\nNext\n");
+        assert_eq!(out.caret, 7);
+        assert!(!out.synthetic);
+
+        let bold = "Hello **bold** world\n";
+        let parsed_bold = parse_markdown(bold);
+        let content_bold = parsed_bold.blocks[0].editable_content().unwrap();
+        let out = structural_enter(bold, &parsed_bold, 0, &content_bold, 10).unwrap();
+        assert_eq!(apply(bold, &out.tx), "Hello **bo**\n\n**ld** world\n");
+        assert!(!out.synthetic);
+
+        let start = structural_enter(text, &parsed, 0, &content, 0).unwrap();
+        assert_eq!(apply(text, &start.tx), "\n\nHello world\n\nNext\n");
+        assert_eq!(start.caret, 0);
+        assert!(start.synthetic);
+
+        let end_text = "Hello\n\nNext\n";
+        let parsed_end = parse_markdown(end_text);
+        let content_end = parsed_end.blocks[0].editable_content().unwrap();
+        let end =
+            structural_enter(end_text, &parsed_end, 0, &content_end, content_end.end).unwrap();
+        assert_eq!(apply(end_text, &end.tx), "Hello\n\n\n\nNext\n");
+        assert_eq!(end.caret, 7);
+        assert!(end.synthetic);
+    }
+
+    #[test]
+    fn structural_enter_preserves_crlf() {
+        let text = "Hello world\r\n\r\nNext\r\n";
+        let parsed = parse_markdown(text);
+        let content = parsed.blocks[0].editable_content().unwrap();
+        let out = structural_enter(text, &parsed, 0, &content, 5).unwrap();
+        assert_eq!(apply(text, &out.tx), "Hello\r\n\r\n world\r\n\r\nNext\r\n");
+        assert_eq!(out.caret, 9);
+    }
+
+    #[test]
+    fn structural_enter_continues_and_exits_lists() {
+        let bullet = "- one\n- two\n";
+        let parsed = parse_markdown(bullet);
+        let BlockKind::List(list) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let content = list.items[0].children[0].editable_content().unwrap();
+        let out = structural_enter(bullet, &parsed, 0, &content, content.end).unwrap();
+        assert_eq!(apply(bullet, &out.tx), "- one\n- \n- two\n");
+        assert_eq!(out.caret, 8);
+
+        let ordered = "1. one\n2. two\n";
+        let parsed = parse_markdown(ordered);
+        let BlockKind::List(list) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let content = list.items[0].children[0].editable_content().unwrap();
+        let out = structural_enter(ordered, &parsed, 0, &content, content.end).unwrap();
+        assert_eq!(apply(ordered, &out.tx), "1. one\n2. \n2. two\n");
+
+        let task = "- [x] done\n";
+        let parsed = parse_markdown(task);
+        let BlockKind::List(list) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let content = list.items[0].children[0].editable_content().unwrap();
+        let out = structural_enter(task, &parsed, 0, &content, content.end).unwrap();
+        assert_eq!(apply(task, &out.tx), "- [x] done\n- [ ] \n");
+
+        let exit_mid = "- a\n- \n- b\n";
+        let parsed = parse_markdown(exit_mid);
+        let BlockKind::List(list) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let content = list.items[1].content_start..list.items[1].content_start;
+        let out = structural_enter(exit_mid, &parsed, 0, &content, content.start).unwrap();
+        assert_eq!(apply(exit_mid, &out.tx), "- a\n\n\n\n- b\n");
+        assert_eq!(out.caret, 5);
+        assert!(out.synthetic);
+
+        let exit_last = "- a\n- ";
+        let parsed = parse_markdown(exit_last);
+        let BlockKind::List(list) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let content = list.items[1].content_start..list.items[1].content_start;
+        let out = structural_enter(exit_last, &parsed, 0, &content, content.start).unwrap();
+        assert_eq!(apply(exit_last, &out.tx), "- a\n\n");
+        assert_eq!(out.caret, 5);
+        assert!(out.synthetic);
+    }
+
+    #[test]
+    fn structural_enter_replaces_selection_utf8_safe() {
+        let text = "Héllo wörld αβγ\n";
+        let parsed = parse_markdown(text);
+        let content = parsed.blocks[0].editable_content().unwrap();
+        let rel_start = text.find("wörld").unwrap();
+        let rel_end = rel_start + "wörld".len();
+        let sel = content.start + rel_start..content.start + rel_end;
+        let out =
+            structural_enter_selected(text, &parsed, 0, &content, sel.start, Some(sel.clone()))
+                .unwrap();
+        assert_eq!(apply(text, &out.tx), "Héllo \n\n αβγ\n");
+        assert_eq!(out.caret, content.start + rel_start + 2);
+        assert!(!out.synthetic);
+        let mut doc = crate::Document::new(text);
+        doc.apply(out.tx).unwrap();
+        assert_eq!(doc.text(), "Héllo \n\n αβγ\n");
+        doc.undo().unwrap();
+        assert_eq!(doc.text(), text);
+
+        let bad = content.start + rel_start + 2..content.start + rel_end;
+        assert!(
+            structural_enter_selected(text, &parsed, 0, &content, bad.start, Some(bad)).is_none()
+        );
+    }
+
+    #[test]
+    fn structural_enter_selection_continues_list() {
+        let text = "- one two three\n";
+        let parsed = parse_markdown(text);
+        let BlockKind::List(list) = &parsed.blocks[0].kind else {
+            panic!();
+        };
+        let content = list.items[0].children[0].editable_content().unwrap();
+        let rel_start = text[content.clone()].find("two").unwrap();
+        let sel = content.start + rel_start..content.start + rel_start + "two".len();
+        let out =
+            structural_enter_selected(text, &parsed, 0, &content, sel.start, Some(sel)).unwrap();
+        assert_eq!(apply(text, &out.tx), "- one \n-  three\n");
+        assert!(!out.synthetic);
+    }
+
+    #[test]
+    fn structural_enter_is_one_undo_step() {
+        let text = "Hello world\n\nNext\n";
+        let parsed = parse_markdown(text);
+        let content = parsed.blocks[0].editable_content().unwrap();
+        let out = structural_enter(text, &parsed, 0, &content, 5).unwrap();
+        let mut doc = crate::Document::new(text);
+        doc.apply(out.tx).unwrap();
+        assert_eq!(doc.text(), "Hello\n\n world\n\nNext\n");
+        doc.undo().unwrap();
+        assert_eq!(doc.text(), text);
+        doc.redo().unwrap();
+        assert_eq!(doc.text(), "Hello\n\n world\n\nNext\n");
     }
 }

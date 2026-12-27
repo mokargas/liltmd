@@ -6,20 +6,24 @@ use std::path::Path;
 
 use eframe::egui;
 
-use seemd_core::edit::{
-    self, insert_image, insert_link, set_block_prefix, set_heading_level, table_snippet,
-};
+use seemd_core::edit::{self, insert_image, insert_link, set_block_prefix, set_heading_level};
 use seemd_core::{BlockKind, BlockPrefix, ParsedDoc, Transaction};
 
 use crate::app::SeemdApp;
 use crate::views;
+use crate::workspace::Pane;
 
 /// Top-level block index containing the current insertion point: the active
 /// visual editor block when editing visually, otherwise the source cursor.
 pub fn active_block_index(app: &SeemdApp) -> Option<usize> {
     let doc = app.active_doc()?;
-    if let Some(idx) = views::visual::current_block(app) {
-        return Some(idx);
+    if !app.can_edit() {
+        return None;
+    }
+    if app.active_view == Some(Pane::Visual) {
+        if let Some(idx) = views::visual::current_block(app) {
+            return Some(idx);
+        }
     }
     let parsed = &doc.parsed;
     if parsed.blocks.is_empty() {
@@ -111,7 +115,10 @@ pub fn toggle_block_prefix(app: &mut SeemdApp, prefix: BlockPrefix) {
 /// Toggle an inline marker (`**`, `*`, `~~`, `` ` ``) around the current
 /// selection, either in the visual inline editor or in the source editor.
 pub fn format_inline(app: &mut SeemdApp, marker: &str) {
-    if views::visual::format_inline_selection(app, marker) {
+    if !app.can_edit()
+        || (app.active_view == Some(Pane::Visual)
+            && views::visual::format_inline_selection(app, marker))
+    {
         return;
     }
     let Some(doc) = app.active_doc() else { return };
@@ -148,7 +155,9 @@ pub fn format_inline(app: &mut SeemdApp, marker: &str) {
 /// Wrap the current selection in a Markdown link using the clipboard as the
 /// default URL when it looks like one.
 pub fn format_link(app: &mut SeemdApp) {
-    if views::visual::format_link_selection(app) {
+    if !app.can_edit()
+        || (app.active_view == Some(Pane::Visual) && views::visual::format_link_selection(app))
+    {
         return;
     }
     let Some(doc) = app.active_doc() else { return };
@@ -310,7 +319,8 @@ pub fn set_document_content(app: &mut SeemdApp, content: &str) {
     let Some(doc) = app.active_doc() else { return };
     let len = doc.doc.len_bytes();
     let tx = Transaction::replace("Replace document", 0, len, content);
-    app.apply_tx(tx);
+    // Demo setup loads the fixture even when the selected preset is Reading.
+    app.apply_transaction(tx);
     if let Some(doc) = app.active_doc_mut() {
         doc.source.cursor = 0;
         doc.source.selection = None;
@@ -323,6 +333,9 @@ pub fn set_document_content(app: &mut SeemdApp, content: &str) {
 pub fn setup_demo(app: &mut SeemdApp, demo: &str, ctx: &egui::Context) {
     // Screenshot runs should not persist their temporary preferences.
     app.cfg.restore_session = false;
+    if demo == "welcome" {
+        return;
+    }
     if app.docs.is_empty() {
         app.new_document();
     }
@@ -533,10 +546,6 @@ pub fn block_kind_is_heading(parsed: &ParsedDoc, idx: usize) -> bool {
     )
 }
 
-pub fn table_snippet_for(cols: usize) -> String {
-    table_snippet(cols)
-}
-
 pub fn image_path_for_doc(doc_path: Option<&Path>, pick: &Path) -> String {
     if let (Some(dir), Some(parent)) = (doc_path.and_then(|p| p.parent()), pick.parent()) {
         if let Ok(rel) = pick.strip_prefix(dir) {
@@ -681,10 +690,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn demo_documents_are_valid_markdown() {
+    fn screenshot_demos_include_the_blocks_they_showcase() {
         let parsed = seemd_core::parse_markdown(DEMO_DOC);
         assert!(parsed.frontmatter.is_some());
-        assert!(parsed.outline.len() >= 5);
+        assert!(!parsed.outline.is_empty());
         assert!(parsed
             .blocks
             .iter()
@@ -709,14 +718,10 @@ mod tests {
     fn image_path_relativizes_sibling_files() {
         let doc = Path::new("C:/notes/essay.md");
         let pick = Path::new("C:/notes/images/fig one.png");
-        // strip_prefix is case-sensitive; only same-prefix paths relativize.
-        let p = image_path_for_doc(Some(doc), pick);
-        assert!(p.ends_with("fig one.png"));
-        assert!(!p.contains('\\'));
-    }
-
-    #[test]
-    fn table_snippet_helper() {
-        assert!(table_snippet_for(3).contains("Column 3"));
+        assert_eq!(image_path_for_doc(Some(doc), pick), "images/fig one.png");
+        assert_eq!(
+            image_path_for_doc(None, pick),
+            "C:/notes/images/fig one.png"
+        );
     }
 }

@@ -11,13 +11,13 @@ use crate::theme::{DocFont, ThemeMode};
 use crate::widgets::{self, ButtonKind};
 
 impl SeemdApp {
-    fn window_frame(&self) -> egui::Frame {
+    fn window_frame(&self, margin: f32) -> egui::Frame {
         let p = self.theme.palette;
         egui::Frame::new()
             .fill(p.bg_elevated)
             .stroke(Stroke::new(1.0, p.border_subtle))
             .corner_radius(self.theme.radius(self.theme.metrics.radius_lg))
-            .inner_margin(egui::Margin::same(16))
+            .inner_margin(egui::Margin::same(margin.round() as i8))
             .shadow(egui::Shadow {
                 offset: [0, 10],
                 blur: 28,
@@ -33,20 +33,23 @@ impl SeemdApp {
         let mut open = self.settings_open;
         let theme = self.theme;
         let p = theme.palette;
-        let frame = self.window_frame();
-        let window_w = 404.0;
+        let u = theme.unit();
+        let anchor_y = theme.tab_height() + 8.0;
+        let geo = responsive_window(ctx.content_rect().size(), u, 404.0, 760.0, anchor_y, 28.0);
+        let frame = self.window_frame(geo.margin);
         egui::Window::new("Settings")
             .open(&mut open)
-            .anchor(Align2::RIGHT_TOP, [-14.0, 48.0])
+            .anchor(Align2::RIGHT_TOP, [-14.0, anchor_y])
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
             .frame(frame)
-            .default_width(window_w)
-            .default_height(660.0)
-            .max_height(700.0)
+            .default_width(geo.content_w)
+            .max_width(geo.content_w)
+            .default_height(geo.outer_h)
+            .max_height(geo.outer_h)
             .show(ctx, |ui| {
-                ui.set_width(window_w);
+                ui.set_width(geo.content_w);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Settings")
@@ -69,29 +72,33 @@ impl SeemdApp {
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(8.0 * u);
                 egui::ScrollArea::vertical()
                     .id_salt("settings-scroll")
-                    .max_height(600.0)
+                    .max_height(geo.scroll_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.spacing_mut().item_spacing.y = 8.0 * u;
+                        let step_w = widgets::stepper_width(&theme);
+                        let switch_w = widgets::switch_width(&theme);
 
                         widgets::section_label(ui, &theme, "Appearance");
+                        let theme_modes = ["System", "Light", "Dark"];
+                        let theme_modes_w = widgets::segmented_width(ui, &theme, &theme_modes);
                         widgets::setting_row(
                             ui,
                             &theme,
                             "Theme mode",
                             "Follow the system or force light / dark",
+                            theme_modes_w,
                             |ui| {
-                                let options = ["System", "Light", "Dark"];
                                 let selected = match self.cfg.theme {
                                     ThemeMode::System => 0,
                                     ThemeMode::Light => 1,
                                     ThemeMode::Dark => 2,
                                 };
                                 if let Some(idx) =
-                                    widgets::segmented(ui, &theme, &options, selected)
+                                    widgets::segmented(ui, &theme, &theme_modes, selected)
                                 {
                                     let mode = match idx {
                                         0 => ThemeMode::System,
@@ -107,6 +114,7 @@ impl SeemdApp {
                             &theme,
                             "Interface scale",
                             "Scales interface text, icons, control heights and toolbar padding",
+                            step_w,
                             |ui| {
                                 let mut percent = (self.cfg.typography.ui_scale * 100.0).round();
                                 if widgets::stepper(ui, &theme, &mut percent, 80.0, 130.0, 5.0, "%")
@@ -115,16 +123,18 @@ impl SeemdApp {
                                 }
                             },
                         );
+                        let density_options = ["Compact", "Regular", "Roomy"];
+                        let density_w = widgets::segmented_width(ui, &theme, &density_options);
                         widgets::setting_row(
                             ui,
                             &theme,
                             "Interface density",
                             "Padding and spacing inside toolbars, menus and panels",
+                            density_w,
                             |ui| {
-                                let options = ["Compact", "Regular", "Roomy"];
                                 let selected = self.cfg.toolbar_density.min(2) as usize;
                                 if let Some(idx) =
-                                    widgets::segmented(ui, &theme, &options, selected)
+                                    widgets::segmented(ui, &theme, &density_options, selected)
                                 {
                                     self.set_toolbar_density(idx as u8, ui.ctx());
                                 }
@@ -207,25 +217,27 @@ impl SeemdApp {
                             .font(FontId::new(fonts::fs(11.0), fonts::ui()))
                             .color(p.text_tertiary),
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(4.0 * u);
                         widgets::h_separator(ui, &theme);
-                        ui.add_space(4.0);
+                        ui.add_space(4.0 * u);
 
                         widgets::section_label(ui, &theme, "Typography & reading");
+                        let font_options = ["Serif", "Sans", "Mono"];
+                        let font_w = widgets::segmented_width(ui, &theme, &font_options);
                         widgets::setting_row(
                             ui,
                             &theme,
                             "Body typeface",
                             "Typeface for document text: Spectral serif, Fira Sans or IBM Plex Mono",
+                            font_w,
                             |ui| {
-                                let options = ["Serif", "Sans", "Mono"];
                                 let selected = match self.cfg.typography.doc_font {
                                     DocFont::Serif => 0,
                                     DocFont::Sans => 1,
                                     DocFont::Mono => 2,
                                 };
                                 if let Some(idx) =
-                                    widgets::segmented(ui, &theme, &options, selected)
+                                    widgets::segmented(ui, &theme, &font_options, selected)
                                 {
                                     self.cfg.typography.doc_font = DocFont::all()[idx];
                                     self.cfg_dirty = true;
@@ -237,6 +249,7 @@ impl SeemdApp {
                             &theme,
                             "Document size",
                             "Base font size in pixels",
+                            step_w,
                             |ui| {
                                 if widgets::stepper(
                                     ui,
@@ -256,6 +269,7 @@ impl SeemdApp {
                             &theme,
                             "Reading width",
                             "Maximum width of the document column",
+                            step_w,
                             |ui| {
                                 if widgets::stepper(
                                     ui,
@@ -270,25 +284,27 @@ impl SeemdApp {
                                 }
                             },
                         );
+                        let density_opts = ["Compact", "Cosy", "Airy"];
+                        let density_opts_w = widgets::segmented_width(ui, &theme, &density_opts);
                         widgets::setting_row(
                             ui,
                             &theme,
                             "Density",
                             "Spacing between blocks and lines",
+                            density_opts_w,
                             |ui| {
-                                let options = ["Compact", "Cosy", "Airy"];
                                 let selected = self.cfg.typography.density.min(2) as usize;
                                 if let Some(idx) =
-                                    widgets::segmented(ui, &theme, &options, selected)
+                                    widgets::segmented(ui, &theme, &density_opts, selected)
                                 {
                                     self.cfg.typography.density = idx as u8;
                                     self.cfg_dirty = true;
                                 }
                             },
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(4.0 * u);
                         widgets::h_separator(ui, &theme);
-                        ui.add_space(4.0);
+                        ui.add_space(4.0 * u);
 
                         widgets::section_label(ui, &theme, "Source editor");
                         widgets::setting_row(
@@ -296,6 +312,7 @@ impl SeemdApp {
                             &theme,
                             "Editor size",
                             "Font size of Markdown source",
+                            step_w,
                             |ui| {
                                 if widgets::stepper(
                                     ui,
@@ -315,6 +332,7 @@ impl SeemdApp {
                             &theme,
                             "Word wrap",
                             "Wrap long lines instead of scrolling horizontally",
+                            switch_w,
                             |ui| {
                                 let mut v = self.cfg.typography.source_wrap;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -329,6 +347,7 @@ impl SeemdApp {
                             &theme,
                             "Line numbers",
                             "Show line numbers in the gutter",
+                            switch_w,
                             |ui| {
                                 let mut v = self.cfg.typography.source_line_numbers;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -343,6 +362,7 @@ impl SeemdApp {
                             &theme,
                             "Show Markdown markers",
                             "Dim syntax markers in the visual editor",
+                            switch_w,
                             |ui| {
                                 let mut v = self.cfg.typography.show_markers;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -352,9 +372,9 @@ impl SeemdApp {
                                 }
                             },
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(4.0 * u);
                         widgets::h_separator(ui, &theme);
-                        ui.add_space(4.0);
+                        ui.add_space(4.0 * u);
 
                         widgets::section_label(ui, &theme, "Workspace");
                         widgets::setting_row(
@@ -362,6 +382,7 @@ impl SeemdApp {
                             &theme,
                             "Toolbar",
                             "Show the main toolbar",
+                            switch_w,
                             |ui| {
                                 let mut v = self.toolbar_visible;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -376,6 +397,7 @@ impl SeemdApp {
                             &theme,
                             "Toolbar at bottom",
                             "Move the toolbar below the document",
+                            switch_w,
                             |ui| {
                                 let mut v = self.cfg.toolbar_bottom;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -390,6 +412,7 @@ impl SeemdApp {
                             &theme,
                             "Status bar",
                             "Show document statistics and hints",
+                            switch_w,
                             |ui| {
                                 let mut v = self.status_bar_visible;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -404,6 +427,7 @@ impl SeemdApp {
                             &theme,
                             "Sidebar",
                             "Show the outline and find panel",
+                            switch_w,
                             |ui| {
                                 let mut v = self.sidebar_visible;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -418,6 +442,7 @@ impl SeemdApp {
                             &theme,
                             "Reduce motion",
                             "Turn off switch and drag animations",
+                            switch_w,
                             |ui| {
                                 let mut v = self.cfg.reduce_motion;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -434,6 +459,7 @@ impl SeemdApp {
                             &theme,
                             "Synchronized scrolling",
                             "Keep views aligned while scrolling",
+                            switch_w,
                             |ui| {
                                 let mut v = self.sync.enabled;
                                 if widgets::switch(ui, &theme, v).clicked() {
@@ -443,7 +469,7 @@ impl SeemdApp {
                                 }
                             },
                         );
-                        ui.add_space(2.0);
+                        ui.add_space(2.0 * u);
                         ui.label(
                             RichText::new("Toolbar groups")
                                 .font(FontId::new(fonts::fs(11.5), fonts::ui_medium()))
@@ -458,7 +484,7 @@ impl SeemdApp {
                             ("Workspace", &mut self.cfg.toolbar_groups.workspace),
                         ];
                         for (label, flag) in groups.iter_mut() {
-                            widgets::setting_row(ui, &theme, label, "", |ui| {
+                            widgets::setting_row(ui, &theme, label, "", switch_w, |ui| {
                                 let mut v = **flag;
                                 if widgets::switch(ui, &theme, v).clicked() {
                                     v = !v;
@@ -467,8 +493,9 @@ impl SeemdApp {
                                 }
                             });
                         }
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
+                        ui.add_space(6.0 * u);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0 * u;
                             if widgets::button(
                                 ui,
                                 &theme,
@@ -494,6 +521,7 @@ impl SeemdApp {
                                 self.reset_layout();
                             }
                         });
+                        ui.add_space(12.0 * u);
                     });
             });
         // Respect both the window's own close affordance and the in-panel X
@@ -508,18 +536,45 @@ impl SeemdApp {
         let mut open = true;
         let theme = self.theme;
         let p = theme.palette;
-        let frame = self.window_frame();
+        let u = theme.unit();
+        let geo = responsive_window(ctx.content_rect().size(), u, 560.0, 640.0, 12.0, 28.0);
+        let frame = self.window_frame(geo.margin);
         egui::Window::new("Keyboard shortcuts")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .title_bar(true)
+            .title_bar(false)
             .frame(frame)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(540.0)
+            .default_width(geo.content_w)
+            .max_width(geo.content_w)
+            .default_height(geo.outer_h)
+            .max_height(geo.outer_h)
             .show(ctx, |ui| {
-                ui.set_width(540.0);
-                ui.add_space(4.0);
+                ui.set_width(geo.content_w);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Keyboard shortcuts")
+                            .font(FontId::new(fonts::fs(16.0), fonts::ui_semibold()))
+                            .color(p.text_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button_sized(
+                            ui,
+                            &theme,
+                            egui_phosphor::regular::X,
+                            "Close shortcuts",
+                            false,
+                            28.0,
+                            14.0,
+                        )
+                        .clicked()
+                        {
+                            self.shortcuts_open = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0 * u);
                 let sections: &[(&str, &[(&str, &str)])] = &[
                     ("Files", &[
                         ("New document", "Ctrl+N"),
@@ -552,33 +607,75 @@ impl SeemdApp {
                 ];
                 egui::ScrollArea::vertical()
                     .id_salt("shortcuts-scroll")
-                    .max_height(500.0)
+                    .max_height(geo.scroll_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for (title, rows) in sections {
                             widgets::section_label(ui, &theme, title);
-                            ui.add_space(2.0);
+                            ui.add_space(2.0 * u);
                             for (label, keys) in rows.iter() {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(ui.available_width(), 26.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().text(
-                                    egui::Pos2::new(rect.left() + 2.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
-                                    *label,
-                                    FontId::new(fonts::fs(12.5), fonts::ui()),
+                                let width = ui.available_width();
+                                let label_font = FontId::new(fonts::fs(12.5), fonts::ui());
+                                let key_font = FontId::new(fonts::fs(11.5), fonts::mono());
+                                let label_galley = ui.painter().layout_no_wrap(
+                                    (*label).to_string(),
+                                    label_font,
                                     p.text_secondary,
                                 );
-                                ui.painter().text(
-                                    egui::Pos2::new(rect.right() - 2.0, rect.center().y),
-                                    Align2::RIGHT_CENTER,
-                                    *keys,
-                                    FontId::new(fonts::fs(11.5), fonts::mono()),
+                                let key_galley = ui.painter().layout_no_wrap(
+                                    (*keys).to_string(),
+                                    key_font,
                                     p.text_tertiary,
                                 );
+                                let label_w = label_galley.size().x;
+                                let label_h = label_galley.size().y;
+                                let key_w = key_galley.size().x;
+                                let key_h = key_galley.size().y;
+                                if shortcut_row_stacked(width, label_w, key_w, u) {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(
+                                            width,
+                                            label_h + key_h + 10.0 * u,
+                                        ),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(rect.left() + 2.0, rect.top() + 2.0 * u),
+                                        label_galley,
+                                        p.text_secondary,
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            rect.left() + 2.0,
+                                            rect.top() + 2.0 * u + label_h + 4.0 * u,
+                                        ),
+                                        key_galley,
+                                        p.text_tertiary,
+                                    );
+                                } else {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(width, 26.0 * u),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            rect.left() + 2.0,
+                                            rect.center().y - label_h / 2.0,
+                                        ),
+                                        label_galley,
+                                        p.text_secondary,
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            rect.right() - 2.0 - key_w,
+                                            rect.center().y - key_h / 2.0,
+                                        ),
+                                        key_galley,
+                                        p.text_tertiary,
+                                    );
+                                }
                             }
-                            ui.add_space(10.0);
+                            ui.add_space(10.0 * u);
                         }
                         ui.label(
                             RichText::new(
@@ -587,6 +684,7 @@ impl SeemdApp {
                             .font(FontId::new(fonts::fs(11.0), fonts::ui()))
                             .color(p.text_tertiary),
                         );
+                        ui.add_space(8.0 * u);
                     });
             });
         if !open {
@@ -601,70 +699,184 @@ impl SeemdApp {
         let mut open = true;
         let theme = self.theme;
         let p = theme.palette;
-        let frame = self.window_frame();
+        let u = theme.unit();
+        let geo = responsive_window(ctx.content_rect().size(), u, 400.0, 640.0, 12.0, 48.0);
+        let frame = self.window_frame(geo.margin);
         egui::Window::new("About Seemd")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
             .frame(frame)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(380.0)
+            .default_width(geo.content_w)
+            .max_width(geo.content_w)
+            .default_height(geo.outer_h)
+            .max_height(geo.outer_h)
             .show(ctx, |ui| {
-                ui.set_width(380.0);
+                ui.set_width(geo.content_w);
                 ui.horizontal(|ui| {
-                    widgets::brand_mark(ui, &theme, 44.0);
-                    ui.add_space(6.0);
+                    widgets::brand_mark(ui, 44.0 * u);
+                    ui.add_space(8.0 * u);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        widgets::wordmark(ui, &theme, 22.0);
                         ui.label(
-                            RichText::new("Seemd")
-                                .font(FontId::new(fonts::fs(22.0), fonts::ui_semibold()))
-                                .color(p.text_primary),
+                            RichText::new(format!(
+                                "Version {} · native Markdown editor",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .font(FontId::new(fonts::fs(12.0), fonts::ui()))
+                            .color(p.text_secondary),
                         );
-                        ui.label(
-                            RichText::new(format!("Version {} · {}", env!("CARGO_PKG_VERSION"), "native Markdown editor"))
-                                .font(FontId::new(fonts::fs(12.0), fonts::ui()))
-                                .color(p.text_secondary),
-                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                        if widgets::icon_button_sized(
+                            ui,
+                            &theme,
+                            egui_phosphor::regular::X,
+                            "Close about",
+                            false,
+                            28.0,
+                            14.0,
+                        )
+                        .clicked()
+                        {
+                            self.about_open = false;
+                        }
                     });
                 });
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new("A calm, native place to write Markdown. Three synchronized views (source, visual and preview) over one authoritative, source-preserving document buffer.")
-                        .font(FontId::new(13.5, fonts::family(fonts::DOC_SERIF)))
-                        .color(p.text_primary),
-                );
-                ui.add_space(14.0);
-                widgets::h_separator(ui, &theme);
-                ui.add_space(10.0);
-                for (label, value) in [
-                    ("Engine", "seemd-core (ropey, comrak, pulldown-cmark, syntect)".to_string()),
-                    ("Interface", "Rust · egui 0.38 · eframe · wgpu".to_string()),
-                    ("Docking", "egui_dock".to_string()),
-                    (
-                        "Preview",
-                        "Native renderer with math and Mermaid".to_string(),
-                    ),
-                    ("Fonts", "Fira Sans · Spectral · IBM Plex Mono (SIL OFL 1.1)".to_string()),
-                    ("Document engine", format!("seemd-core {}", seemd_core::version()) as String),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).font(FontId::new(fonts::fs(11.5), fonts::ui_medium())).color(p.text_tertiary));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(value).font(FontId::new(fonts::fs(11.5), fonts::ui())).color(p.text_secondary));
-                        });
+                ui.add_space(10.0 * u);
+                egui::ScrollArea::vertical()
+                    .id_salt("about-scroll")
+                    .max_height(geo.scroll_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("A calm, native place to write Markdown. Three synchronized views (source, visual and preview) over one authoritative, source-preserving document buffer.")
+                                .font(FontId::new(fonts::fs(13.5), fonts::family(fonts::DOC_SERIF)))
+                                .color(p.text_primary),
+                        );
+                        ui.add_space(12.0 * u);
+                        widgets::h_separator(ui, &theme);
+                        ui.add_space(8.0 * u);
+                        for (label, value) in [
+                            ("Engine", "seemd-core (ropey, comrak, pulldown-cmark, syntect)".to_string()),
+                            ("Interface", "Rust · egui 0.38 · eframe · wgpu".to_string()),
+                            ("Docking", "egui_dock".to_string()),
+                            (
+                                "Preview",
+                                "Native renderer with math and Mermaid".to_string(),
+                            ),
+                            ("Fonts", "Fira Sans · Spectral · IBM Plex Mono (SIL OFL 1.1)".to_string()),
+                            ("Document engine", format!("seemd-core {}", seemd_core::version())),
+                        ] {
+                            about_info_row(ui, &theme, label, &value);
+                            ui.add_space(2.0 * u);
+                        }
+                        ui.add_space(8.0 * u);
+                        ui.label(
+                            RichText::new("Licensed under the MIT License. Third-party licenses are listed in docs/DEPENDENCIES.md.")
+                                .font(FontId::new(fonts::fs(11.0), fonts::ui()))
+                                .color(p.text_tertiary),
+                        );
+                        ui.add_space(8.0 * u);
                     });
-                    ui.add_space(3.0);
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Licensed under the MIT License. Third-party licenses are listed in docs/DEPENDENCIES.md.")
-                        .font(FontId::new(fonts::fs(11.0), fonts::ui()))
-                        .color(p.text_tertiary),
-                );
             });
         if !open {
             self.about_open = false;
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowGeometry {
+    content_w: f32,
+    outer_h: f32,
+    margin: f32,
+    scroll_h: f32,
+}
+
+fn responsive_window(
+    viewport: Vec2,
+    u: f32,
+    base_w: f32,
+    max_h_cap: f32,
+    top_inset: f32,
+    header_units: f32,
+) -> WindowGeometry {
+    let margin = 16.0 * u;
+    let gap = 12.0;
+    let max_outer_w = (viewport.x - gap * 2.0).max(240.0);
+    let content_w = (base_w * u).min((max_outer_w - margin * 2.0).max(220.0));
+    let outer_h = (viewport.y - top_inset - gap).max(180.0).min(max_h_cap * u);
+    let header_h = header_units * u;
+    let inner_h = (outer_h - margin * 2.0).max(80.0);
+    let scroll_h = (inner_h - header_h - 8.0 * u).max(60.0);
+    WindowGeometry {
+        content_w,
+        outer_h,
+        margin,
+        scroll_h,
+    }
+}
+
+fn shortcut_row_stacked(width: f32, label_w: f32, keys_w: f32, u: f32) -> bool {
+    label_w + keys_w + 16.0 * u > width
+}
+
+fn about_info_inline(width: f32, label_w: f32, value_w: f32, u: f32) -> bool {
+    label_w + value_w + 12.0 * u <= width
+}
+
+fn about_info_row(ui: &mut egui::Ui, theme: &crate::theme::Theme, label: &str, value: &str) {
+    let p = &theme.palette;
+    let u = theme.unit();
+    let width = ui.available_width();
+    let label_font = FontId::new(fonts::fs(11.5), fonts::ui_medium());
+    let value_font = FontId::new(fonts::fs(11.5), fonts::ui());
+    let label_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), label_font, p.text_tertiary);
+    let value_galley =
+        ui.painter()
+            .layout_no_wrap(value.to_string(), value_font.clone(), p.text_secondary);
+    let label_w = label_galley.size().x;
+    let label_h = label_galley.size().y;
+    let value_w = value_galley.size().x;
+    let value_h = value_galley.size().y;
+    if about_info_inline(width, label_w, value_w, u) {
+        let row_h = label_h.max(value_h) + 6.0 * u;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+        ui.painter().galley(
+            Pos2::new(rect.left(), rect.center().y - label_h / 2.0),
+            label_galley,
+            p.text_tertiary,
+        );
+        ui.painter().galley(
+            Pos2::new(rect.right() - value_w, rect.center().y - value_h / 2.0),
+            value_galley,
+            p.text_secondary,
+        );
+    } else {
+        let value_wrapped = ui.painter().layout(
+            value.to_string(),
+            value_font,
+            p.text_secondary,
+            width.max(80.0),
+        );
+        let row_h = label_h + 2.0 * u + value_wrapped.size().y + 4.0 * u;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+        ui.painter().galley(
+            Pos2::new(rect.left(), rect.top()),
+            label_galley,
+            p.text_tertiary,
+        );
+        ui.painter().galley(
+            Pos2::new(rect.left(), rect.top() + label_h + 2.0 * u),
+            value_wrapped,
+            p.text_secondary,
+        );
     }
 }
 
@@ -682,22 +894,31 @@ fn theme_set_row(
 ) -> egui::Response {
     let p = &theme.palette;
     let u = theme.unit();
-    let width = ui.available_width().max(120.0);
+    let width = ui.available_width().max(120.0 * u);
     let height = 34.0 * u;
+    let radius = theme.radius(theme.metrics.radius_md);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            response.enabled(),
+            active,
+            label,
+        )
+    });
     let hovered = response.hovered();
     if active {
-        ui.painter()
-            .rect_filled(rect, theme.radius(6), p.bg_selected);
+        ui.painter().rect_filled(rect, radius, p.accent_soft);
         ui.painter().rect_stroke(
             rect.shrink(0.5),
-            theme.radius(6),
-            Stroke::new(1.0, p.accent),
+            radius,
+            Stroke::new(1.0, p.accent_text),
             StrokeKind::Inside,
         );
     } else if hovered {
-        ui.painter().rect_filled(rect, theme.radius(6), p.bg_hover);
+        ui.painter().rect_filled(rect, radius, p.bg_hover);
     }
+    widgets::focus_ring(ui, theme, rect, response.has_focus());
     // Swatches: light card then dark card, each with an accent dot.
     let sw = 17.0 * u;
     let sx = rect.left() + 8.0 * u;
@@ -710,10 +931,11 @@ fn theme_set_row(
             Pos2::new(sx + i as f32 * (sw + 3.0 * u), sy),
             Vec2::splat(sw),
         );
-        ui.painter().rect_filled(r, theme.radius(4), bg);
+        let swatch_radius = theme.radius(theme.metrics.radius_sm);
+        ui.painter().rect_filled(r, swatch_radius, bg);
         ui.painter().rect_stroke(
             r.shrink(0.5),
-            theme.radius(4),
+            swatch_radius,
             Stroke::new(1.0, p.border_strong),
             StrokeKind::Inside,
         );
@@ -722,7 +944,7 @@ fn theme_set_row(
     }
     let text_x = sx + sw * 2.0 + 3.0 * u + 10.0 * u;
     let color = if active {
-        p.text_primary
+        p.accent_text
     } else if hovered {
         p.text_primary
     } else {
@@ -731,7 +953,7 @@ fn theme_set_row(
     ui.painter().text(
         Pos2::new(text_x, rect.center().y),
         Align2::LEFT_CENTER,
-        label,
+        widgets::truncate(label, 22),
         FontId::new(
             fonts::fs(12.5),
             if active {
@@ -819,6 +1041,77 @@ impl SeemdApp {
                 crate::app::ToastKind::Error,
                 format!("Could not open themes folder: {err}"),
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_and_shortcuts_fit_small_windows_at_large_scale() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(680., 460.));
+        for settings in [true, false] {
+            let ctx = egui::Context::default();
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = crate::app::screenshot_app(&ctx, dir.path());
+            app.theme = crate::theme::Theme::with_scale(crate::theme::ResolvedTheme::Light, 1.3);
+            app.settings_open = settings;
+            app.shortcuts_open = !settings;
+            let mut draw = || {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |_| {
+                    app.show_settings_window(&ctx);
+                    app.show_shortcuts_window(&ctx);
+                });
+                output.textures_delta.clear();
+                output
+            };
+            draw(); // egui measures floating windows before painting them.
+            let output = draw();
+            let bounds = |label: &str| {
+                let rect = crate::app::painted_text(&output)
+                    .find(|t| t.galley.text() == label)
+                    .unwrap_or_else(|| panic!("missing {label}"))
+                    .visual_bounding_rect();
+                assert!(screen.contains_rect(rect), "{label}: {rect:?}");
+                rect
+            };
+            if settings {
+                let title = bounds("Settings");
+                assert!(title.top() >= app.theme.tab_height());
+                assert!(bounds("Theme set").top() > title.bottom());
+            } else {
+                assert!(!bounds("New document").intersects(bounds("Ctrl+N")));
+            }
+        }
+    }
+
+    #[test]
+    fn about_info_row_stacks_instead_of_overlapping() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let theme = crate::theme::Theme::new(crate::theme::ResolvedTheme::Light);
+        let value = "A long value for a narrow About window";
+        for (width, stacked) in [(400., false), (160., true)] {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                about_info_row(ui, &theme, "Label", value);
+            });
+            output.textures_delta.clear();
+            let bounds = |label: &str| {
+                crate::app::painted_text(&output)
+                    .find(|t| t.galley.text() == label)
+                    .unwrap()
+                    .visual_bounding_rect()
+            };
+            let (label, value) = (bounds("Label"), bounds(value));
+            assert!(!label.intersects(value));
+            assert_eq!(value.top() >= label.bottom(), stacked);
         }
     }
 }

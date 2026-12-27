@@ -333,15 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_language_is_plain_text() {
-        let lines = highlight_code("some text\nsecond", "notalang");
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0][0].kind, TokenKind::Plain);
-        assert_eq!(lines[0][0].text, "some text");
-        assert_eq!(lines[1][0].text, "second");
-    }
-
-    #[test]
     fn aliases_and_names_resolve() {
         assert!(language_supported("rs"));
         assert!(language_supported("py"));

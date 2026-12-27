@@ -10,7 +10,7 @@ use seemd_core::markdown::{Block, BlockKind};
 
 use crate::doc::{OpenDoc, ParseService};
 use crate::fonts;
-use crate::rich::{self, BaseKind, InlineBase, RenderCtx, RenderMode};
+use crate::rich::{self, BaseKind, InlineBase, RenderCtx, RenderMode, SearchHighlights};
 use crate::sync::{SyncState, ViewKind};
 use crate::theme::{Theme, TypographySettings};
 
@@ -22,22 +22,13 @@ pub fn show(
     doc: &mut OpenDoc,
     sync: &mut SyncState,
     _parse_service: &ParseService,
+    search: &SearchHighlights<'_>,
 ) {
     let p = &theme.palette;
     let pane_rect = ui.max_rect();
     ui.painter().rect_filled(pane_rect, 0.0, p.bg_editor);
 
-    if let Some(byte) = sync.take_pending(ViewKind::Preview) {
-        doc.preview.scroll_to_byte = Some(byte);
-    }
-
-    let rev = doc.doc.revision();
-    if doc.preview.text_rev != rev {
-        let mut text = String::new();
-        doc.doc.write_to(&mut text);
-        doc.preview.text = std::sync::Arc::new(text);
-        doc.preview.text_rev = rev;
-    }
+    let rev = doc.parsed_rev;
     // Clear measured heights when the parsed structure changes.
     // Height cache invalidation: parsed model, typography, font and column
     // width. (Cleared before the column width is known below; see measured_key.)
@@ -54,20 +45,19 @@ pub fn show(
     let left_margin = ((pane_width - col_width) * 0.5).max(24.0);
     let top_pad = 26.0f32;
 
-    // Programmatic scroll target from the previous frame's layout.
+    // Programmatic scroll target from the previous frame's layout, including
+    // progress inside a tall block.
     let mut applied_target = false;
     let mut target_offset: Option<f32> = None;
-    if let Some(byte) = doc.preview.scroll_to_byte.take() {
-        if !doc.preview.positions.is_empty() {
-            let idx = doc
-                .preview
-                .positions
-                .partition_point(|(start, _, _)| *start <= byte)
-                .saturating_sub(1);
-            if let Some((_, top, _)) = doc.preview.positions.get(idx) {
-                target_offset = Some((*top - 14.0).max(0.0));
-                applied_target = true;
-            }
+    if let Some(target) = sync.pending_target(ViewKind::Preview) {
+        if let Some(y) = crate::sync::resolve_block_target(
+            &doc.preview.positions,
+            target,
+            crate::sync::SCROLL_PROBE,
+        ) {
+            let _ = sync.take_pending_target(ViewKind::Preview);
+            target_offset = Some(y);
+            applied_target = true;
         }
     }
 
@@ -88,10 +78,11 @@ pub fn show(
         scroll = scroll.vertical_scroll_offset(y);
     }
 
-    let text = std::sync::Arc::clone(&doc.preview.text);
+    let text = std::sync::Arc::clone(&doc.parsed_text);
     let mut height_cache = std::mem::take(&mut doc.preview.height_cache);
     let mut code_cache = std::mem::take(&mut doc.visual.view.code_cache);
     let mut positions: Vec<(usize, f32, f32)> = Vec::with_capacity(parsed.blocks.len());
+    let marks = active_marks(search, doc.doc.id, rev);
 
     let output = scroll.show(ui, |ui| {
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg_editor);
@@ -134,6 +125,7 @@ pub fn show(
                             col_width,
                             &mut code_cache,
                             doc.doc.path.as_deref(),
+                            marks,
                         );
                         let h = h.max(1.0);
                         height_cache.insert(block.range.start, h);
@@ -164,33 +156,34 @@ pub fn show(
     doc.preview.last_rev = rev;
     doc.preview.positions = positions;
 
-    // Report the topmost visible block to the sync controller.
+    // Report the topmost visible block and intra-block progress to sync.
+    let top_anchor = crate::sync::anchor_for_scroll_offset(
+        &doc.preview.positions,
+        offset.y,
+        crate::sync::SCROLL_PROBE,
+    );
     let delta = (offset.y - scroll_top).abs();
-    if !applied_target && delta > 0.75 && !doc.preview.positions.is_empty() {
-        let probe = offset.y + 8.0;
-        let idx = doc
-            .preview
-            .positions
-            .partition_point(|(_, top, _)| *top <= probe)
-            .saturating_sub(1);
-        let top_byte = doc
-            .preview
-            .positions
-            .get(idx)
-            .map(|(start, _, _)| *start)
-            .unwrap_or(0);
-        sync.report(ViewKind::Preview, top_byte);
+    if applied_target {
+        if let Some(anchor) = top_anchor {
+            sync.arm_following(ViewKind::Preview, anchor);
+        }
+    } else if delta > 0.75 && !doc.preview.positions.is_empty() {
+        if let Some(anchor) = top_anchor {
+            sync.report_anchor(ViewKind::Preview, anchor);
+        }
     }
-    doc.preview.top_byte = doc
-        .preview
-        .positions
-        .iter()
-        .rev()
-        .find(|(_, top, _)| *top <= offset.y + 8.0)
-        .map(|(start, _, _)| *start)
-        .unwrap_or(0);
+    doc.preview.top_byte = top_anchor.map(|anchor| anchor.byte).unwrap_or(0);
 }
 
+fn active_marks<'a, 'b>(
+    search: &'a SearchHighlights<'b>,
+    doc_id: u64,
+    revision: u64,
+) -> Option<&'a SearchHighlights<'b>> {
+    (search.is_current(doc_id, revision) && !search.is_empty()).then_some(search)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_preview_block(
     ui: &mut Ui,
     theme: &Theme,
@@ -200,6 +193,7 @@ fn render_preview_block(
     col_width: f32,
     code_cache: &mut crate::rich::CodeCache,
     doc_path: Option<&Path>,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> f32 {
     // Standalone images get a real image widget instead of a text chip.
     if let BlockKind::Paragraph { content } = &block.kind {
@@ -216,7 +210,7 @@ fn render_preview_block(
         quote: false,
         show_markers: false,
     };
-    let out = rich::render_block(ui, &mut ctx, text, block);
+    let out = rich::render_block_with_marks(ui, &mut ctx, text, block, marks);
     let mut h = out.height;
     // Subtle rule under level-1 and level-2 headings for hierarchy.
     if let BlockKind::Heading { level, .. } = &block.kind {
@@ -382,4 +376,20 @@ fn estimate_block(
         return rich::estimate_math_height(ui, src, typography);
     }
     rich::estimate_block_height(text, block, typography, col_width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_search_state_is_not_painted() {
+        let range = 0..4;
+        let current = SearchHighlights::new(std::slice::from_ref(&range), 0, Some(3), 9);
+        assert!(active_marks(&current, 3, 9).is_some());
+        assert!(active_marks(&current, 3, 10).is_none());
+        assert!(active_marks(&current, 4, 9).is_none());
+        let empty = SearchHighlights::new(&[], 0, Some(3), 9);
+        assert!(active_marks(&empty, 3, 9).is_none());
+    }
 }

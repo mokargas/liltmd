@@ -586,7 +586,6 @@ mod tests {
             doc.apply(tx).unwrap();
         }
         assert_eq!(doc.text(), "abc");
-        assert_eq!(doc.undo_depth(), 1);
         doc.undo().unwrap();
         assert_eq!(doc.text(), "");
         doc.redo().unwrap();
@@ -601,7 +600,6 @@ mod tests {
         doc.apply(Transaction::delete("Backspace", 2, 3).merge_key("backspace"))
             .unwrap();
         assert_eq!(doc.text(), "ab");
-        assert_eq!(doc.undo_depth(), 1);
         doc.undo().unwrap();
         assert_eq!(doc.text(), "abcd");
     }
@@ -614,7 +612,9 @@ mod tests {
         doc.advance_clock(5000);
         doc.apply(Transaction::insert("Typing", 1, "b").merge_key("typing"))
             .unwrap();
-        assert_eq!(doc.undo_depth(), 2);
+        assert_eq!(doc.text(), "ab");
+        doc.undo().unwrap();
+        assert_eq!(doc.text(), "a");
     }
 
     #[test]

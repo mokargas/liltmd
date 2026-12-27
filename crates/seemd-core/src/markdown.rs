@@ -361,6 +361,446 @@ pub fn parse_markdown(text: &str) -> ParsedDoc {
     doc
 }
 
+/// Apply a conservative incremental update to a previous parse.
+///
+/// This returns a document equivalent to [`parse_markdown`] on `new_text` after
+/// a single simple edit. The fast path reuses `previous` only when the change
+/// is confined to one top-level paragraph (or appends a plain paragraph at EOF
+/// after a blank line) and the edited text still parses as an ordinary
+/// paragraph on its own. All other edits fall back to a full parse.
+pub fn parse_markdown_incremental(
+    previous: &ParsedDoc,
+    previous_text: &str,
+    new_text: &str,
+) -> ParsedDoc {
+    if previous.source_len == previous_text.len() && previous_text == new_text {
+        return previous.clone();
+    }
+    incremental_fast_path(previous, previous_text, new_text)
+        .unwrap_or_else(|| parse_markdown(new_text))
+}
+
+struct EditSpan {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+fn incremental_fast_path(
+    previous: &ParsedDoc,
+    previous_text: &str,
+    new_text: &str,
+) -> Option<ParsedDoc> {
+    if previous.source_len != previous_text.len() || previous.lines.first().copied() != Some(0) {
+        return None;
+    }
+    if previous_text == new_text {
+        return Some(previous.clone());
+    }
+    let span = changed_span(previous_text, new_text)?;
+    let old_changed = &previous_text[span.old.clone()];
+    let new_changed = &new_text[span.new.clone()];
+    if has_line_break(old_changed) || has_line_break(new_changed) {
+        return None;
+    }
+    if span.old.is_empty() && span.old.start == previous_text.len() {
+        if let Some(doc) = try_eof_append(previous, previous_text, new_text, &span) {
+            return Some(doc);
+        }
+    }
+    update_paragraph(previous, previous_text, new_text, &span)
+}
+
+fn has_line_break(text: &str) -> bool {
+    text.bytes().any(|b| b == b'\n' || b == b'\r')
+}
+
+fn leading_whitespace(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && (bytes[end] == b' ' || bytes[end] == b'\t') {
+        end += 1;
+    }
+    &text[..end]
+}
+
+fn changed_span(old: &str, new: &str) -> Option<EditSpan> {
+    let old_bytes = old.as_bytes();
+    let new_bytes = new.as_bytes();
+    let mut prefix = old_bytes
+        .iter()
+        .zip(new_bytes)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+    let old_rest = &old_bytes[prefix..];
+    let new_rest = &new_bytes[prefix..];
+    let mut suffix = old_rest
+        .iter()
+        .rev()
+        .zip(new_rest.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while suffix > 0
+        && (!old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    if prefix > old_end || prefix > new_end {
+        return None;
+    }
+    Some(EditSpan {
+        old: prefix..old_end,
+        new: prefix..new_end,
+    })
+}
+
+fn update_paragraph(
+    previous: &ParsedDoc,
+    previous_text: &str,
+    new_text: &str,
+    span: &EditSpan,
+) -> Option<ParsedDoc> {
+    let idx = previous.top_level_index_at(span.old.start)?;
+    let block = &previous.blocks[idx];
+    if !matches!(block.kind, BlockKind::Paragraph { .. }) {
+        return None;
+    }
+    if span.old.start < block.range.start || span.old.end > block.range.end {
+        return None;
+    }
+    let base = block.range.start;
+    let old_slice = &previous_text[block.range.clone()];
+    let rel_start = span.old.start - base;
+    let rel_end = span.old.end - base;
+    let new_changed = &new_text[span.new.clone()];
+    let mut new_slice =
+        String::with_capacity(old_slice.len() - (rel_end - rel_start) + new_changed.len());
+    new_slice.push_str(&old_slice[..rel_start]);
+    new_slice.push_str(new_changed);
+    new_slice.push_str(&old_slice[rel_end..]);
+    if new_slice.is_empty() {
+        return None;
+    }
+    if leading_whitespace(old_slice) != leading_whitespace(&new_slice) {
+        return None;
+    }
+    if base == 0 {
+        let first_line = new_slice.split(['\n', '\r']).next().unwrap_or("");
+        if first_line.trim_start().starts_with("---") {
+            return None;
+        }
+    }
+    let local = parse_markdown(&new_slice);
+    if local.frontmatter.is_some()
+        || !local.outline.is_empty()
+        || !local.link_refs.is_empty()
+        || !local.footnote_defs.is_empty()
+        || local.blocks.len() != 1
+    {
+        return None;
+    }
+    let expected_lines = block.lines.end - block.lines.start;
+    let local_block = &local.blocks[0];
+    if !matches!(local_block.kind, BlockKind::Paragraph { .. })
+        || local_block.range != (0..new_slice.len())
+        || local_block.lines != (0..expected_lines)
+    {
+        return None;
+    }
+    let delta = new_changed.len() as isize - (span.old.end - span.old.start) as isize;
+    let mut doc = previous.clone();
+    doc.source_len = new_text.len();
+    if delta != 0 {
+        for start in &mut doc.lines {
+            if *start > span.old.start {
+                *start = add_delta(*start, delta);
+            }
+        }
+        let boundary = block.range.end;
+        for (j, b) in doc.blocks.iter_mut().enumerate() {
+            if j != idx {
+                shift_block_offsets(b, boundary, delta);
+            }
+        }
+        for heading in &mut doc.outline {
+            shift_range(&mut heading.range, boundary, delta);
+            shift_range(&mut heading.content, boundary, delta);
+        }
+        if let Some(fm) = &mut doc.frontmatter {
+            shift_frontmatter(fm, boundary, delta);
+        }
+    }
+    let mut new_block = local.blocks.into_iter().next()?;
+    translate_block_offsets(&mut new_block, base);
+    shift_block_lines(&mut new_block, block.lines.start);
+    doc.blocks[idx] = new_block;
+    Some(doc)
+}
+
+fn try_eof_append(
+    previous: &ParsedDoc,
+    previous_text: &str,
+    new_text: &str,
+    span: &EditSpan,
+) -> Option<ParsedDoc> {
+    let added = &new_text[span.new.clone()];
+    if added.is_empty() || has_line_break(added) {
+        return None;
+    }
+    if previous.blocks.is_empty() || previous.lines.len() < 2 {
+        return None;
+    }
+    let last_line = previous.lines.len() - 1;
+    if previous.lines[last_line] != previous_text.len() {
+        // The document does not end with a newline; the regular paragraph
+        // edit path extends the last line when it ends in a paragraph.
+        return None;
+    }
+    let prev_line = line_content_range(previous_text, &previous.lines, last_line - 1);
+    if !previous_text[prev_line].trim().is_empty() {
+        return try_eof_continue_paragraph(previous, previous_text, new_text, span, last_line);
+    }
+    let last_block = previous.blocks.last()?;
+    if !eof_append_safe_after(last_block, previous_text.len()) {
+        return None;
+    }
+    let local = parse_markdown(added);
+    if local.frontmatter.is_some()
+        || !local.outline.is_empty()
+        || !local.link_refs.is_empty()
+        || !local.footnote_defs.is_empty()
+        || local.blocks.len() != 1
+    {
+        return None;
+    }
+    let local_block = &local.blocks[0];
+    if !matches!(local_block.kind, BlockKind::Paragraph { .. })
+        || local_block.range != (0..added.len())
+        || local_block.lines != (0..1)
+    {
+        return None;
+    }
+    let mut doc = previous.clone();
+    doc.source_len = new_text.len();
+    let mut new_block = local.blocks.into_iter().next()?;
+    translate_block_offsets(&mut new_block, span.new.start);
+    shift_block_lines(&mut new_block, last_line);
+    doc.blocks.push(new_block);
+    Some(doc)
+}
+
+fn try_eof_continue_paragraph(
+    previous: &ParsedDoc,
+    previous_text: &str,
+    new_text: &str,
+    span: &EditSpan,
+    last_line: usize,
+) -> Option<ParsedDoc> {
+    let added = &new_text[span.new.clone()];
+    let block_idx = previous.blocks.len().checked_sub(1)?;
+    let block = &previous.blocks[block_idx];
+    if !matches!(block.kind, BlockKind::Paragraph { .. }) {
+        return None;
+    }
+    let content_line = last_line.checked_sub(1)?;
+    if block.lines.end != last_line || block.lines.end <= block.lines.start {
+        return None;
+    }
+    let line_range = line_content_range(previous_text, &previous.lines, content_line);
+    if block.range.end != line_range.end {
+        return None;
+    }
+    let eol = &previous_text[block.range.end..previous_text.len()];
+    if eol != "\n" && eol != "\r\n" {
+        return None;
+    }
+    let base = block.range.start;
+    let old_slice = &previous_text[block.range.clone()];
+    let mut new_slice = String::with_capacity(old_slice.len() + eol.len() + added.len());
+    new_slice.push_str(old_slice);
+    new_slice.push_str(eol);
+    new_slice.push_str(added);
+    let local = parse_markdown(&new_slice);
+    if local.frontmatter.is_some()
+        || !local.outline.is_empty()
+        || !local.link_refs.is_empty()
+        || !local.footnote_defs.is_empty()
+        || local.blocks.len() != 1
+    {
+        return None;
+    }
+    let expected_lines = (block.lines.end - block.lines.start) + 1;
+    let local_block = &local.blocks[0];
+    if !matches!(local_block.kind, BlockKind::Paragraph { .. })
+        || local_block.range != (0..new_slice.len())
+        || local_block.lines != (0..expected_lines)
+    {
+        return None;
+    }
+    let mut doc = previous.clone();
+    doc.source_len = new_text.len();
+    let mut new_block = local.blocks.into_iter().next()?;
+    translate_block_offsets(&mut new_block, base);
+    shift_block_lines(&mut new_block, block.lines.start);
+    doc.blocks[block_idx] = new_block;
+    Some(doc)
+}
+
+fn eof_append_safe_after(block: &Block, text_len: usize) -> bool {
+    if block.range.end >= text_len {
+        return false;
+    }
+    match &block.kind {
+        BlockKind::Paragraph { .. }
+        | BlockKind::Heading { .. }
+        | BlockKind::ThematicBreak
+        | BlockKind::Table(_)
+        | BlockKind::FrontMatter(_) => true,
+        BlockKind::CodeBlock(cb) => cb.content.end < text_len,
+        BlockKind::MathBlock { content, .. } => content.end < text_len,
+        _ => false,
+    }
+}
+
+fn add_delta(value: usize, delta: isize) -> usize {
+    if delta >= 0 {
+        value + delta as usize
+    } else {
+        value - (-delta) as usize
+    }
+}
+
+fn shift_offset(offset: &mut usize, boundary: usize, delta: isize) {
+    if *offset >= boundary {
+        *offset = add_delta(*offset, delta);
+    }
+}
+
+fn shift_range(range: &mut Range<usize>, boundary: usize, delta: isize) {
+    shift_offset(&mut range.start, boundary, delta);
+    shift_offset(&mut range.end, boundary, delta);
+}
+
+fn shift_table_row(row: &mut TableRow, boundary: usize, delta: isize) {
+    shift_range(&mut row.range, boundary, delta);
+    for cell in &mut row.cells {
+        shift_range(&mut cell.content, boundary, delta);
+    }
+}
+
+fn shift_frontmatter(fm: &mut FrontMatter, boundary: usize, delta: isize) {
+    shift_range(&mut fm.range, boundary, delta);
+    shift_range(&mut fm.content, boundary, delta);
+    for entry in &mut fm.entries {
+        shift_range(&mut entry.key_range, boundary, delta);
+        shift_range(&mut entry.value_range, boundary, delta);
+    }
+}
+
+fn shift_block_offsets(block: &mut Block, boundary: usize, delta: isize) {
+    shift_range(&mut block.range, boundary, delta);
+    match &mut block.kind {
+        BlockKind::Paragraph { content } => shift_range(content, boundary, delta),
+        BlockKind::Heading {
+            marker,
+            content,
+            closing,
+            ..
+        } => {
+            shift_range(marker, boundary, delta);
+            shift_range(content, boundary, delta);
+            if let Some(closing) = closing {
+                shift_range(closing, boundary, delta);
+            }
+        }
+        BlockKind::CodeBlock(cb) => {
+            if let Some(info) = &mut cb.info_range {
+                shift_range(info, boundary, delta);
+            }
+            if let Some(fence) = &mut cb.fence {
+                shift_range(fence, boundary, delta);
+            }
+            shift_range(&mut cb.content, boundary, delta);
+        }
+        BlockKind::MathBlock { content, fence } => {
+            shift_range(content, boundary, delta);
+            shift_range(fence, boundary, delta);
+        }
+        BlockKind::BlockQuote { children } => {
+            for child in children {
+                shift_block_offsets(child, boundary, delta);
+            }
+        }
+        BlockKind::List(list) => {
+            for item in &mut list.items {
+                shift_range(&mut item.range, boundary, delta);
+                shift_range(&mut item.marker, boundary, delta);
+                shift_offset(&mut item.content_start, boundary, delta);
+                if let Some(checkbox) = &mut item.checkbox {
+                    shift_range(checkbox, boundary, delta);
+                }
+                for child in &mut item.children {
+                    shift_block_offsets(child, boundary, delta);
+                }
+            }
+        }
+        BlockKind::Table(table) => {
+            shift_table_row(&mut table.header, boundary, delta);
+            shift_range(&mut table.delimiter, boundary, delta);
+            for row in &mut table.rows {
+                shift_table_row(row, boundary, delta);
+            }
+        }
+        BlockKind::ThematicBreak => {}
+        BlockKind::HtmlBlock { content } => shift_range(content, boundary, delta),
+        BlockKind::FootnoteDef {
+            marker, children, ..
+        } => {
+            shift_range(marker, boundary, delta);
+            for child in children {
+                shift_block_offsets(child, boundary, delta);
+            }
+        }
+        BlockKind::Unknown { raw } => shift_range(raw, boundary, delta),
+        BlockKind::FrontMatter(fm) => shift_frontmatter(fm, boundary, delta),
+    }
+}
+
+fn translate_block_offsets(block: &mut Block, base: usize) {
+    shift_block_offsets(block, 0, base as isize);
+}
+
+fn shift_block_lines(block: &mut Block, offset: usize) {
+    block.lines.start += offset;
+    block.lines.end += offset;
+    match &mut block.kind {
+        BlockKind::BlockQuote { children } => {
+            for child in children {
+                shift_block_lines(child, offset);
+            }
+        }
+        BlockKind::List(list) => {
+            for item in &mut list.items {
+                item.lines.start += offset;
+                item.lines.end += offset;
+                for child in &mut item.children {
+                    shift_block_lines(child, offset);
+                }
+            }
+        }
+        BlockKind::FootnoteDef { children, .. } => {
+            for child in children {
+                shift_block_lines(child, offset);
+            }
+        }
+        _ => {}
+    }
+}
+
 struct Ctx<'a> {
     text: &'a str,
     starts: &'a [usize],
@@ -1190,17 +1630,17 @@ mod tests {
 
     #[test]
     fn unicode_columns_map_to_bytes() {
-        let text = "# HÃ©llo ðŸ˜€ wÃ¶rld\n\nSome Ã¼nÃ¯code **bold** text\n";
+        let text = "# Héllo 😀 wörld\n\nSome ünïcode **bold** text\n";
         let doc = parse_markdown(text);
         let BlockKind::Heading { content, .. } = &doc.blocks[0].kind else {
             panic!();
         };
-        assert_eq!(src(text, content), "HÃ©llo ðŸ˜€ wÃ¶rld");
+        assert_eq!(src(text, content), "Héllo 😀 wörld");
         let BlockKind::Paragraph { content } = &doc.blocks[1].kind else {
             panic!();
         };
-        assert_eq!(src(text, content), "Some Ã¼nÃ¯code **bold** text");
-        assert_eq!(doc.outline[0].text, "HÃ©llo ðŸ˜€ wÃ¶rld");
+        assert_eq!(src(text, content), "Some ünïcode **bold** text");
+        assert_eq!(doc.outline[0].text, "Héllo 😀 wörld");
     }
 
     #[test]
@@ -1412,6 +1852,146 @@ mod tests {
         let text = "- a\n  > quoted\n- b\n";
         let doc = parse_markdown(text);
         let all = doc.all_blocks();
-        assert!(all.len() >= 5);
+        let kinds: Vec<&str> = all.iter().map(|b| b.type_name()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "Bullet list",
+                "Paragraph",
+                "Quote",
+                "Paragraph",
+                "Paragraph"
+            ]
+        );
+        let contents: Vec<&str> = all
+            .iter()
+            .filter_map(|b| b.editable_content())
+            .map(|range| &text[range])
+            .collect();
+        assert_eq!(contents, vec!["a", "quoted", "b"]);
+    }
+
+    fn incremental_step(parsed: &ParsedDoc, old: &str, new: &str) -> ParsedDoc {
+        let full = parse_markdown(new);
+        let result = parse_markdown_incremental(parsed, old, new);
+        assert_eq!(result, full, "incremental mismatch for {new:?}");
+        result
+    }
+
+    fn run_replace_sequence(initial: &str, edits: &[(&str, &str)]) -> ParsedDoc {
+        let mut text = initial.to_string();
+        let mut parsed = parse_markdown(&text);
+        for (from, to) in edits {
+            let next = text.replacen(from, to, 1);
+            assert_ne!(next, text, "replacement {from:?} did not apply");
+            parsed = incremental_step(&parsed, &text, &next);
+            text = next;
+        }
+        assert_eq!(parsed.source_len, text.len());
+        parsed
+    }
+
+    fn run_append_sequence(initial: &str, chunks: &[&str]) -> ParsedDoc {
+        let mut text = initial.to_string();
+        let mut parsed = parse_markdown(&text);
+        for chunk in chunks {
+            let next = format!("{text}{chunk}");
+            parsed = incremental_step(&parsed, &text, &next);
+            text = next;
+        }
+        assert_eq!(parsed.source_len, text.len());
+        parsed
+    }
+
+    #[test]
+    fn incremental_edit_sequences_match_full_parse() {
+        run_replace_sequence(
+            "---\ntitle: Demo\nauthor: Ada\n---\n\n# Intro\n\nAlpha **bold** paragraph\ncontinued line.\n\n## Alpha\n\n- item one\n- item two\n\n> quoted text\n\n```rust\nfn main() {}\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n[ref]: https://example.com\n\nText[^note].\n\n[^note]: Note body\n\nEnd.\n",
+            &[
+                (
+                    "Alpha **bold** paragraph",
+                    "Alpha **bold** edited paragraph",
+                ),
+                ("continued line.", "second line."),
+                ("**bold**", "*bold*"),
+                ("End.", "End!"),
+                ("End!", "End! More"),
+            ],
+        );
+        run_replace_sequence(
+            "Alpha héllo 😀\ncontinued\n\n# Next\n\nTail\n",
+            &[
+                ("héllo 😀", "héllo 😀 there"),
+                ("continued", "continuéd"),
+                ("Tail", "Tail!"),
+            ],
+        );
+        run_replace_sequence(
+            "# Title\r\n\r\nParagraph line one with spaces   \r\nline two continues   \r\n\r\n## Next\r\n\r\nTail paragraph.\r\n",
+            &[
+                ("line one with", "line one edited with"),
+                ("line two continues", "line two changed"),
+                ("Tail paragraph.", "Tail paragraph!"),
+            ],
+        );
+        run_append_sequence("# Title\n\nBody paragraph.\n\n", &["Hello", " world", "!"]);
+        run_append_sequence(
+            "# Title\r\n\r\nBody paragraph.\r\n\r\n",
+            &["Tail", " again"],
+        );
+        run_append_sequence(
+            "# Title\n\nBody paragraph\nsecond line.\n",
+            &["x", "y", " z"],
+        );
+        run_append_sequence("# Title\r\n\r\nBody paragraph\r\nsecond line.\r\n", &["x"]);
+    }
+
+    #[test]
+    fn incremental_unsafe_edits_match_full_parse() {
+        let cases = [
+            ("# Title\n\nBody\n", "# Titlex\n\nBody\n"),
+            (
+                "# Heading\n\n- item\n- two\n",
+                "# Heading\n\n- item edited\n- two\n",
+            ),
+            (
+                "A | B\n| --- | --- |\n1 | 2\n",
+                "A | B\n| --- | --- |\n1 | x\n",
+            ),
+            ("> quote\n", "> quoted\n"),
+            ("```rust\ncode\n```\n", "```rust\ncodex\n```\n"),
+            (
+                "---\ntitle: x\n---\n\nBody\n",
+                "---\ntitle: y\n---\n\nBody\n",
+            ),
+            ("[ref]: https://a\n\nBody\n", "[ref]: https://b\n\nBody\n"),
+            ("Body\n", "# Body\n"),
+            ("Body\n", "- Body\n"),
+            ("Body\n", "---\n"),
+            ("Body\n", "[x]: https://example.com\n"),
+            ("Body\n", "[^x]: note\n"),
+            ("Alpha\nBeta\n\nTail\n", "Alpha\n---\n\nTail\n"),
+            ("A | B\nC | D\n\nTail\n", "A | B\n--- | ---\n\nTail\n"),
+            ("# Title\n\nBody\n", "# Title\n\nBody\nMore\n"),
+            (
+                "# Title\n\nLine one\nline two\n",
+                "# Title\n\nLine one line two\n",
+            ),
+            (
+                "First\n\nSecond\n\nThird\n",
+                "First x\n\nSecond y\n\nThird\n",
+            ),
+            ("Body\n\n---\n", "---\n\n---\n"),
+            ("```rust\ncode\n", "```rust\ncodex\n"),
+            ("# Title\n", "# Title\nx"),
+            (
+                "* Loose one\n\ncafé  Second paragraph\n",
+                "* Loose one\n\n  Second paragraph\n",
+            ),
+        ];
+        for (old, new) in cases {
+            let parsed = parse_markdown(old);
+            incremental_step(&parsed, old, new);
+        }
     }
 }

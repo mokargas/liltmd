@@ -1,16 +1,16 @@
 {
-  "startup_ms": 750.05,
+  "startup_ms": 623.97,
   "document_bytes": 1603420,
   "document_lines": 43041,
   "document_blocks": 14650,
-  "frames": 187,
-  "frame_ms_p50": 8.27,
-  "frame_ms_p90": 12.32,
-  "frame_ms_p99": 17.33,
-  "frame_ms_max": 39.69,
+  "frames": 85,
+  "frame_ms_p50": 7.86,
+  "frame_ms_p90": 10.43,
+  "frame_ms_p99": 15.99,
+  "frame_ms_max": 38.82,
   "frame_max_index": 0,
-  "edit_to_parse_ms_p50": 72.95,
-  "edit_to_parse_ms_p95": 74.93,
-  "edit_samples": 39,
-  "memory_mb": 311.0
+  "edit_to_parse_ms_p50": 8.85,
+  "edit_to_parse_ms_p95": 9.98,
+  "edit_samples": 40,
+  "memory_mb": 295.9
 }

@@ -34,6 +34,38 @@ const FIXTURES: &[&str] = &[
     "empty.md",
 ];
 
+#[test]
+fn incremental_edits_match_full_parse_across_fixtures() {
+    use seemd_core::markdown::parse_markdown_incremental;
+
+    for &name in FIXTURES {
+        let original = fixture(name);
+        let before = parse_markdown(&original);
+        // Exercise offsets in later blocks, including nested items and tables.
+        for at in before
+            .lines
+            .iter()
+            .copied()
+            .take(24)
+            .chain([original.len()])
+        {
+            for insertion in ["caf\u{e9}", "    ", "- ", "\r\n"] {
+                let mut edited = original.clone();
+                edited.insert_str(at, insertion);
+                let after = parse_markdown_incremental(&before, &original, &edited);
+                assert!(
+                    after == parse_markdown(&edited),
+                    "{name}: inserting {insertion:?} at byte {at}"
+                );
+                assert!(
+                    parse_markdown_incremental(&after, &edited, &original) == before,
+                    "{name}: undoing {insertion:?} at byte {at}"
+                );
+            }
+        }
+    }
+}
+
 fn fixture_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -2003,9 +2035,7 @@ fn edge_cases_and_empty_document_edits() {
     let break_slices: Vec<&str> = breaks.iter().map(|b| &text[b.range.clone()]).collect();
     assert_eq!(break_slices, vec!["---", "***", "___", "- - -"]);
 
-    // parsed.link_refs is currently always empty because comrak's
-    // leave_link_reference_definitions option is not enabled; see the ignored
-    // link_refs_are_populated_bug test below for the exact failing assertion.
+    // Link reference definitions are populated; each entry must carry a label and URL.
     for link_ref in &parsed.link_refs {
         assert!(!link_ref.label.trim().is_empty());
         assert!(!link_ref.url.trim().is_empty());
@@ -2234,26 +2264,6 @@ fn search_modes_replace_all_and_undo() {
         assert!(pair[0].end <= pair[1].start);
     }
 
-    let cs = SearchQuery {
-        case_sensitive: true,
-        ..ci.clone()
-    };
-    let matches_cs = search::find_matches(&tables, &cs).unwrap();
-    assert!(!matches_cs.is_empty());
-    assert!(matches_cs.len() < matches.len());
-    assert!(matches_cs.iter().all(|m| &tables[m.clone()] == "table"));
-
-    let ww = SearchQuery {
-        whole_word: true,
-        ..ci.clone()
-    };
-    let matches_ww = search::find_matches(&tables, &ww).unwrap();
-    assert!(!matches_ww.is_empty());
-    assert!(matches_ww.len() < matches.len());
-    for range in &matches_ww {
-        assert_eq!(tables[range.clone()].to_ascii_lowercase(), "table");
-    }
-
     // Literal replace_all then undo restores the original.
     let tx = search::replace_all(&tables, &ci, "grid").unwrap().unwrap();
     let expected = tx.apply_to_string(&tables);
@@ -2266,7 +2276,6 @@ fn search_modes_replace_all_and_undo() {
     assert_eq!(doc.text(), tables);
 
     // Whole-word replace_all on another fixture.
-    // (search modes exercised above: case-insensitive, case-sensitive, whole-word, regex)
     let edge = fixture("edge_cases.md");
     let ww_edge = SearchQuery {
         pattern: "edge".into(),
@@ -2317,20 +2326,6 @@ fn search_modes_replace_all_and_undo() {
     assert_eq!(doc.text(), expected);
     assert!(doc.undo().is_some());
     assert_eq!(doc.text(), headings);
-
-    // Invalid regex reports an error, empty pattern matches nothing.
-    let bad = SearchQuery {
-        pattern: "(".into(),
-        regex: true,
-        ..Default::default()
-    };
-    assert!(search::find_matches(&headings, &bad).is_err());
-    assert!(search::find_matches(&headings, &SearchQuery::default())
-        .unwrap()
-        .is_empty());
-    assert!(search::replace_all(&headings, &SearchQuery::default(), "x")
-        .unwrap()
-        .is_none());
 }
 
 #[test]

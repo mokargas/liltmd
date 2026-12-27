@@ -448,6 +448,192 @@ fn subscript_char(c: char) -> Option<char> {
     })
 }
 
+/// Search matches for the active document, plus which one is the active match.
+/// Matches are UTF-8 byte ranges in the source text, sorted and non-overlapping.
+/// Views only paint them when [`SearchHighlights::is_current`] confirms they
+/// belong to the document revision they are rendering; individual ranges are
+/// still validated against the text before use so stale state can never panic.
+#[derive(Clone, Copy, Debug)]
+pub struct SearchHighlights<'a> {
+    pub matches: &'a [Range<usize>],
+    pub active: Option<usize>,
+    pub doc_id: Option<u64>,
+    pub revision: u64,
+}
+
+impl<'a> SearchHighlights<'a> {
+    pub fn new(
+        matches: &'a [Range<usize>],
+        active: usize,
+        doc_id: Option<u64>,
+        revision: u64,
+    ) -> Self {
+        let active = if matches.is_empty() || active >= matches.len() {
+            None
+        } else {
+            Some(active)
+        };
+        Self {
+            matches,
+            active,
+            doc_id,
+            revision,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.matches.is_empty()
+    }
+
+    pub fn is_current(&self, doc_id: u64, revision: u64) -> bool {
+        self.doc_id == Some(doc_id) && self.revision == revision
+    }
+}
+
+/// Split `range` into contiguous pieces tagged with `Some(active)` when they
+/// are covered by a search match, or `None` otherwise. Hidden Markdown markers
+/// are never passed to this function (they are not in the job text), so a
+/// match spanning formatting only paints its visible characters. Ranges that
+/// are out of bounds, empty, unsorted/overlapping or not on UTF-8 character
+/// boundaries are ignored.
+fn marked_pieces(
+    text: &str,
+    range: Range<usize>,
+    marks: Option<&SearchHighlights<'_>>,
+) -> Vec<(Range<usize>, Option<bool>)> {
+    let start = range.start.min(text.len());
+    let end = range.end.min(text.len()).max(start);
+    if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return Vec::new();
+    }
+    let mut pieces = Vec::new();
+    let mut cursor = start;
+    if let Some(ms) = marks {
+        if !ms.matches.is_empty() {
+            let first = ms.matches.partition_point(|m| m.end <= start);
+            for (idx, m) in ms.matches.iter().enumerate().skip(first) {
+                if m.start >= end {
+                    break;
+                }
+                if m.start >= m.end
+                    || m.end <= cursor
+                    || m.end > text.len()
+                    || !text.is_char_boundary(m.start)
+                    || !text.is_char_boundary(m.end)
+                {
+                    continue;
+                }
+                let s = m.start.max(start).max(cursor);
+                let e = m.end.min(end);
+                if e <= s {
+                    continue;
+                }
+                if s > cursor {
+                    pieces.push((cursor..s, None));
+                }
+                let active = ms.active == Some(idx);
+                pieces.push((s..e, Some(active)));
+                cursor = e;
+                if cursor >= end {
+                    break;
+                }
+            }
+        }
+    }
+    if cursor < end {
+        pieces.push((cursor..end, None));
+    }
+    pieces
+}
+
+/// Whether any visible text in `range` is covered by a search match; active
+/// beats ordinary match when a substituted span straddles both.
+fn mark_for_range(
+    text: &str,
+    marks: Option<&SearchHighlights<'_>>,
+    range: &Range<usize>,
+) -> Option<bool> {
+    let ms = marks?;
+    if range.start >= range.end || range.end > text.len() {
+        return None;
+    }
+    if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+        return None;
+    }
+    let first = ms.matches.partition_point(|m| m.end <= range.start);
+    let mut found = None;
+    for (idx, m) in ms.matches.iter().enumerate().skip(first) {
+        if m.start >= range.end {
+            break;
+        }
+        if m.start >= m.end
+            || m.end > text.len()
+            || !text.is_char_boundary(m.start)
+            || !text.is_char_boundary(m.end)
+        {
+            continue;
+        }
+        if m.start < range.end && m.end > range.start {
+            if ms.active == Some(idx) {
+                return Some(true);
+            }
+            found = Some(false);
+        }
+    }
+    found
+}
+
+fn apply_mark_format(fmt: &mut TextFormat, theme: &Theme, mark: Option<bool>) {
+    match mark {
+        Some(true) => {
+            let p = &theme.palette;
+            fmt.background = p.accent;
+            fmt.color = p.text_on_accent;
+            fmt.background_stroke = Stroke::NONE;
+            if fmt.underline != Stroke::NONE {
+                fmt.underline.color = p.text_on_accent;
+            }
+            if fmt.strikethrough != Stroke::NONE {
+                fmt.strikethrough.color = p.text_on_accent;
+            }
+        }
+        Some(false) => {
+            fmt.background = theme.palette.mark_bg;
+            fmt.background_stroke = Stroke::NONE;
+        }
+        None => {}
+    }
+}
+
+fn text_format_for(
+    typo: &TypographySettings,
+    theme: &Theme,
+    style: &RStyle,
+    mark: Option<bool>,
+) -> TextFormat {
+    let family = family_for(typo, style.kind, style.bold, style.italic);
+    let size = style.size.max(6.0);
+    let mut fmt = TextFormat {
+        font_id: FontId::new(size, family),
+        color: style.color,
+        background: style.background,
+        underline: if style.underline {
+            Stroke::new(1.0, style.color)
+        } else {
+            Stroke::NONE
+        },
+        strikethrough: if style.strike {
+            Stroke::new(1.0, style.color)
+        } else {
+            Stroke::NONE
+        },
+        line_height: Some(size * style.line_height),
+        ..Default::default()
+    };
+    apply_mark_format(&mut fmt, theme, mark);
+    fmt
+}
+
 /// Build a `LayoutJob` for inline Markdown content with real bold/italic
 /// faces, hidden or dimmed syntax markers, code backgrounds, links, math and
 /// images rendered as labelled chips.
@@ -468,6 +654,7 @@ pub fn inline_job(
         base,
         wrap_width,
         hide_markers,
+        None,
         None,
     )
 }
@@ -496,8 +683,32 @@ pub fn inline_job_mapped(
         wrap_width,
         hide_markers,
         Some(&mut map),
+        None,
     );
     (job, map)
+}
+
+fn inline_job_with_marks(
+    text: &str,
+    content: &Range<usize>,
+    theme: &Theme,
+    typo: &TypographySettings,
+    base: &InlineBase,
+    wrap_width: f32,
+    hide_markers: bool,
+    marks: Option<&SearchHighlights<'_>>,
+) -> egui::text::LayoutJob {
+    inline_job_impl(
+        text,
+        content,
+        theme,
+        typo,
+        base,
+        wrap_width,
+        hide_markers,
+        None,
+        marks,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -510,6 +721,7 @@ fn inline_job_impl(
     wrap_width: f32,
     hide_markers: bool,
     mut map: Option<&mut Vec<usize>>,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> egui::text::LayoutJob {
     let p = &theme.palette;
     let start = content.start.min(text.len());
@@ -727,33 +939,11 @@ fn inline_job_impl(
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap_width;
     let mut pos = start;
-    let append = |job: &mut egui::text::LayoutJob, s: &str, style: &RStyle| {
+    let append = |job: &mut egui::text::LayoutJob, s: &str, style: &RStyle, mark: Option<bool>| {
         if s.is_empty() {
             return;
         }
-        let family = family_for(typo, style.kind, style.bold, style.italic);
-        let size = style.size.max(6.0);
-        job.append(
-            s,
-            0.0,
-            TextFormat {
-                font_id: FontId::new(size, family),
-                color: style.color,
-                background: style.background,
-                underline: if style.underline {
-                    Stroke::new(1.0, style.color)
-                } else {
-                    Stroke::NONE
-                },
-                strikethrough: if style.strike {
-                    Stroke::new(1.0, style.color)
-                } else {
-                    Stroke::NONE
-                },
-                line_height: Some(size * style.line_height),
-                ..Default::default()
-            },
-        );
+        job.append(s, 0.0, text_format_for(typo, theme, style, mark));
     };
 
     while pos < end {
@@ -787,7 +977,13 @@ fn inline_job_impl(
                         m.push(pos + off);
                     }
                 }
-                append(&mut job, &text[pos..mr.start], &run.style);
+                if marks.is_some() {
+                    for (piece, mark) in marked_pieces(text, pos..mr.start, marks) {
+                        append(&mut job, &text[piece], &run.style, mark);
+                    }
+                } else {
+                    append(&mut job, &text[pos..mr.start], &run.style, None);
+                }
             }
             let mut math_style = run.style.clone();
             math_style.italic = true;
@@ -798,7 +994,8 @@ fn inline_job_impl(
                     m.push(mr.start);
                 }
             }
-            append(&mut job, uni, &math_style);
+            let math_mark = mark_for_range(text, marks, mr);
+            append(&mut job, uni.as_str(), &math_style, math_mark);
             pos = mr.end.min(end);
             continue;
         }
@@ -811,7 +1008,13 @@ fn inline_job_impl(
                 m.push(pos + off);
             }
         }
-        append(&mut job, &text[pos..seg_end], &run.style);
+        if marks.is_some() {
+            for (piece, mark) in marked_pieces(text, pos..seg_end, marks) {
+                append(&mut job, &text[piece], &run.style, mark);
+            }
+        } else {
+            append(&mut job, &text[pos..seg_end], &run.style, None);
+        }
         pos = seg_end;
     }
     job
@@ -830,6 +1033,169 @@ pub fn inline_galley(
 ) -> Arc<egui::Galley> {
     let job = inline_job(text, content, theme, typo, base, wrap_width, hide_markers);
     ui.fonts_mut(|f| f.layout_job(job))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inline_galley_with_marks(
+    ui: &Ui,
+    text: &str,
+    content: &Range<usize>,
+    theme: &Theme,
+    typo: &TypographySettings,
+    base: &InlineBase,
+    wrap_width: f32,
+    hide_markers: bool,
+    marks: Option<&SearchHighlights<'_>>,
+) -> Arc<egui::Galley> {
+    let job = inline_job_with_marks(
+        text,
+        content,
+        theme,
+        typo,
+        base,
+        wrap_width,
+        hide_markers,
+        marks,
+    );
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Apply search highlights to a laid-out source-editor galley for only the
+/// matches overlapping `visible`. The cached base galley is left untouched;
+/// affected rows are cloned and get coloured quads inserted before their glyph
+/// vertices (the same technique egui uses for text selection), so the marks
+/// paint under the text without rebuilding the whole-document layout.
+pub fn source_galley_with_highlights(
+    base: &Arc<egui::Galley>,
+    text: &str,
+    marks: &SearchHighlights<'_>,
+    visible: Range<usize>,
+    theme: &Theme,
+) -> Option<Arc<egui::Galley>> {
+    if marks.is_empty() {
+        return None;
+    }
+    let mut char_marks: Vec<(Range<usize>, bool)> = Vec::new();
+    for (piece, mark) in marked_pieces(text, visible, Some(marks)) {
+        if let Some(active) = mark {
+            let start = byte_to_char_index(text, piece.start);
+            let end = byte_to_char_index(text, piece.end);
+            if start < end {
+                char_marks.push((start..end, active));
+            }
+        }
+    }
+    if char_marks.is_empty() {
+        return None;
+    }
+    let mut out = (**base).clone();
+    let mut row_start = 0usize;
+    let p = &theme.palette;
+    for placed_row in &mut out.rows {
+        let glyph_count = placed_row.row.glyphs.len();
+        let ends_with_newline = placed_row.ends_with_newline;
+        let row_end = row_start + glyph_count;
+        let overlaps = glyph_count > 0
+            && char_marks
+                .iter()
+                .any(|(r, _)| r.start < row_end && r.end > row_start);
+        if overlaps {
+            let row = Arc::make_mut(&mut placed_row.row);
+            for (mark_range, active) in &char_marks {
+                let s = mark_range.start.max(row_start).saturating_sub(row_start);
+                let e = mark_range.end.min(row_end).saturating_sub(row_start);
+                if s >= e {
+                    continue;
+                }
+                let left = row_x_at(row, s);
+                let right = row_x_at(row, e);
+                if right <= left {
+                    continue;
+                }
+                let height = row.size.y.max(1.0);
+                let rect = Rect::from_min_max(Pos2::new(left, 0.0), Pos2::new(right, height));
+                if *active {
+                    recolor_row_glyphs(row, s..e, p.text_on_accent);
+                    insert_row_bg(row, rect, p.accent);
+                } else {
+                    insert_row_bg(row, rect, p.mark_bg);
+                }
+            }
+        }
+        row_start = row_end + usize::from(ends_with_newline);
+    }
+    Some(Arc::new(out))
+}
+
+fn byte_to_char_index(text: &str, byte: usize) -> usize {
+    let byte = seemd_core::text::floor_char_boundary(text, byte.min(text.len()));
+    if text.is_ascii() {
+        byte
+    } else {
+        text[..byte].chars().count()
+    }
+}
+
+fn row_x_at(row: &egui::epaint::text::Row, column: usize) -> f32 {
+    row.glyphs.get(column).map_or(row.size.x, |g| g.pos.x)
+}
+
+fn recolor_row_glyphs(row: &mut egui::epaint::text::Row, local: Range<usize>, color: Color32) {
+    if row.glyphs.is_empty() {
+        return;
+    }
+    let last_end = row.visuals.glyph_vertex_range.end;
+    let start = local.start.min(row.glyphs.len());
+    let end = local.end.min(row.glyphs.len());
+    let mut vertex_ranges = Vec::with_capacity(end.saturating_sub(start));
+    for i in start..end {
+        let v_start = row.glyphs[i].first_vertex as usize;
+        let v_end = if i + 1 < row.glyphs.len() {
+            row.glyphs[i + 1].first_vertex as usize
+        } else {
+            last_end
+        };
+        if v_start < v_end {
+            vertex_ranges.push(v_start..v_end);
+        }
+    }
+    for range in vertex_ranges {
+        if let Some(vertices) = row.visuals.mesh.vertices.get_mut(range) {
+            for vertex in vertices {
+                vertex.color = color;
+            }
+        }
+    }
+}
+
+fn insert_row_bg(row: &mut egui::epaint::text::Row, rect: Rect, color: Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let mesh = &mut row.visuals.mesh;
+    let glyph_index_start = row.visuals.glyph_index_start;
+    let before = mesh.indices.len();
+    if glyph_index_start > before {
+        return;
+    }
+    mesh.add_colored_rect(rect, color);
+    let after = mesh.indices.len();
+    if after != before + 6 {
+        return;
+    }
+    let new_indices = [
+        mesh.indices[before],
+        mesh.indices[before + 1],
+        mesh.indices[before + 2],
+        mesh.indices[before + 3],
+        mesh.indices[before + 4],
+        mesh.indices[before + 5],
+    ];
+    for i in (glyph_index_start..before).rev() {
+        mesh.indices.swap(i, i + 6);
+    }
+    mesh.indices[glyph_index_start..glyph_index_start + 6].copy_from_slice(&new_indices);
+    row.visuals.mesh_bounds = mesh.calc_bounds();
 }
 
 /// A clickable leaf target recorded while rendering (used by the Visual view
@@ -975,7 +1341,19 @@ fn math_style(theme: &Theme, typo: &TypographySettings) -> MathStyle {
 
 /// Render one block (and its children) into `ui` with width `width`.
 pub fn render_block(ui: &mut Ui, ctx: &mut RenderCtx, text: &str, block: &Block) -> BlockOutput {
-    render_block_inner(ui, ctx, text, block, &mut None)
+    render_block_inner(ui, ctx, text, block, &mut None, None)
+}
+
+/// Like [`render_block`], additionally painting the given search matches and
+/// the active match with theme tokens.
+pub fn render_block_with_marks(
+    ui: &mut Ui,
+    ctx: &mut RenderCtx,
+    text: &str,
+    block: &Block,
+    marks: Option<&SearchHighlights<'_>>,
+) -> BlockOutput {
+    render_block_inner(ui, ctx, text, block, &mut None, marks)
 }
 
 /// Render one block, substituting `editor` for a leaf block if it matches.
@@ -987,7 +1365,7 @@ pub fn render_block_with(
     editor: &mut dyn LeafEditor,
 ) -> BlockOutput {
     let mut opt: Option<&mut dyn LeafEditor> = Some(editor);
-    render_block_inner(ui, ctx, text, block, &mut opt)
+    render_block_inner(ui, ctx, text, block, &mut opt, None)
 }
 
 fn render_block_inner(
@@ -996,6 +1374,7 @@ fn render_block_inner(
     text: &str,
     block: &Block,
     editor: &mut Option<&mut dyn LeafEditor>,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let width = ctx.column_width.min(ui.available_width().max(120.0));
     match &block.kind {
@@ -1024,6 +1403,7 @@ fn render_block_inner(
                 content,
                 InlineBase::body(ctx.theme, ctx.typo, ctx.quote),
                 width,
+                marks,
             )
         }
         BlockKind::Heading { level, content, .. } => {
@@ -1043,7 +1423,16 @@ fn render_block_inner(
                     };
                 }
             }
-            render_heading(ui, ctx, text, block, content, *level, width)
+            render_inline_block(
+                ui,
+                ctx,
+                text,
+                block,
+                content,
+                InlineBase::heading(ctx.theme, ctx.typo, *level),
+                width,
+                marks,
+            )
         }
         BlockKind::CodeBlock(cb) => {
             if cb.info.eq_ignore_ascii_case("mermaid") {
@@ -1057,6 +1446,7 @@ fn render_block_inner(
                     cb,
                     width,
                     ctx.mode == RenderMode::Visual,
+                    marks,
                 )
             }
         }
@@ -1064,10 +1454,10 @@ fn render_block_inner(
             render_math_block(ui, ctx, text, block, content, width)
         }
         BlockKind::BlockQuote { children } => {
-            render_quote(ui, ctx, text, block, children, width, editor)
+            render_quote(ui, ctx, text, block, children, width, editor, marks)
         }
-        BlockKind::List(list) => render_list(ui, ctx, text, block, list, width, editor),
-        BlockKind::Table(table) => render_table(ui, ctx, text, table, width),
+        BlockKind::List(list) => render_list(ui, ctx, text, block, list, width, editor, marks),
+        BlockKind::Table(table) => render_table(ui, ctx, text, table, width, marks),
         BlockKind::ThematicBreak => {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
             ui.painter().line_segment(
@@ -1084,13 +1474,45 @@ fn render_block_inner(
             }
         }
         BlockKind::HtmlBlock { content } => {
-            render_raw_card(ui, ctx, text, block, content, width, "HTML")
+            render_raw_card(ui, ctx, text, block, content, width, "HTML", marks)
         }
         BlockKind::FootnoteDef {
             label, children, ..
-        } => render_footnote_def(ui, ctx, text, block, label, children, width, editor),
-        BlockKind::FrontMatter(fm) => render_frontmatter(ui, ctx, block, fm, width),
-        BlockKind::Unknown { raw } => render_raw_card(ui, ctx, text, block, raw, width, "Markdown"),
+        } => render_footnote_def(ui, ctx, text, block, label, children, width, editor, marks),
+        BlockKind::FrontMatter(fm) => render_frontmatter(ui, ctx, text, block, fm, width, marks),
+        BlockKind::Unknown { raw } => {
+            render_raw_card(ui, ctx, text, block, raw, width, "Markdown", marks)
+        }
+    }
+}
+
+fn paint_card_text(
+    ui: &mut Ui,
+    ctx: &RenderCtx,
+    painter: &egui::Painter,
+    pos: Pos2,
+    galley: Arc<egui::Galley>,
+    color: egui::Color32,
+) {
+    if ctx.mode == RenderMode::Preview {
+        let id = ui.next_auto_id();
+        ui.skip_ahead_auto_ids(1);
+        let rect = Rect::from_min_size(pos, galley.size()).expand(2.0);
+        let response = ui.interact(
+            rect.intersect(painter.clip_rect()),
+            id,
+            Sense::click_and_drag(),
+        );
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui,
+            &response,
+            pos,
+            galley,
+            color,
+            Stroke::NONE,
+        );
+    } else {
+        painter.galley(pos, galley, color);
     }
 }
 
@@ -1102,57 +1524,37 @@ fn render_inline_block(
     content: &Range<usize>,
     base: InlineBase,
     width: f32,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let hide = ctx.mode == RenderMode::Preview || !ctx.show_markers;
-    let galley = inline_galley(ui, text, content, ctx.theme, ctx.typo, &base, width, hide);
+    let galley = inline_galley_with_marks(
+        ui, text, content, ctx.theme, ctx.typo, &base, width, hide, marks,
+    );
     let size = galley.size();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, size.y.max(4.0)), Sense::click());
-    ui.painter()
-        .with_clip_rect(rect.intersect(ui.clip_rect()))
-        .galley(rect.min, galley.clone(), base.color);
+    let sense = if ctx.mode == RenderMode::Preview {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, size.y.max(4.0)), sense);
     let mut out = BlockOutput {
         rect,
         height: rect.height(),
         ..Default::default()
     };
-    // Collect links for click handling.
-    if ctx.mode == RenderMode::Visual {
-        let resp = response.on_hover_cursor(CursorIcon::Text);
-        let _ = resp;
-        out.leaves.push(LeafHit {
-            block: block.clone(),
-            rect,
-            galley: Some((rect.min, galley, content.clone())),
-        });
-    }
-    out
-}
-
-fn render_heading(
-    ui: &mut Ui,
-    ctx: &mut RenderCtx,
-    text: &str,
-    block: &Block,
-    content: &Range<usize>,
-    level: u8,
-    width: f32,
-) -> BlockOutput {
-    let base = InlineBase::heading(ctx.theme, ctx.typo, level);
-    let hide = ctx.mode == RenderMode::Preview || !ctx.show_markers;
-    let galley = inline_galley(ui, text, content, ctx.theme, ctx.typo, &base, width, hide);
-    let size = galley.size();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, size.y.max(4.0)), Sense::click());
-    ui.painter()
-        .with_clip_rect(rect.intersect(ui.clip_rect()))
-        .galley(rect.min, galley.clone(), base.color);
-    let mut out = BlockOutput {
-        rect,
-        height: rect.height(),
-        ..Default::default()
-    };
-    if ctx.mode == RenderMode::Visual {
+    if ctx.mode == RenderMode::Preview {
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui,
+            &response,
+            rect.min,
+            galley,
+            base.color,
+            Stroke::NONE,
+        );
+    } else {
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .galley(rect.min, galley.clone(), base.color);
         let _ = response.on_hover_cursor(CursorIcon::Text);
         out.leaves.push(LeafHit {
             block: block.clone(),
@@ -1163,6 +1565,73 @@ fn render_heading(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_code_job(
+    text: &str,
+    cb: &CodeBlock,
+    lines: &[HighlightedLine],
+    theme: &Theme,
+    typo: &TypographySettings,
+    inner_w: f32,
+    marks: Option<&SearchHighlights<'_>>,
+) -> egui::text::LayoutJob {
+    let p = theme.palette;
+    let mono_size = (typo.doc_font_size * 0.86).clamp(11.5, 16.0);
+    let line_height = mono_size * 1.58;
+    let mono = fonts::mono();
+    let format = |color: Color32, mark: Option<bool>| -> TextFormat {
+        let mut fmt = TextFormat {
+            font_id: FontId::new(mono_size, mono.clone()),
+            color,
+            line_height: Some(line_height),
+            ..Default::default()
+        };
+        apply_mark_format(&mut fmt, theme, mark);
+        fmt
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = inner_w;
+    let content_end = cb.content.end.min(text.len());
+    let mut src_offset = cb.content.start.min(text.len());
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            job.append("\n", 0.0, format(p.text_primary, None));
+        }
+        if line.is_empty() {
+            job.append(" ", 0.0, format(p.text_primary, None));
+        } else {
+            let mut col = 0usize;
+            for span in line {
+                let len = span.text.len();
+                let color = theme.syntax.color(span.kind);
+                if len > 0 {
+                    let start = (src_offset + col).min(text.len());
+                    let end = (start + len).min(text.len());
+                    let matches_source = text.get(start..end) == Some(span.text.as_str());
+                    if matches_source && marks.is_some() {
+                        for (piece, mark) in marked_pieces(text, start..end, marks) {
+                            job.append(&text[piece], 0.0, format(color, mark));
+                        }
+                    } else {
+                        job.append(&span.text, 0.0, format(color, None));
+                    }
+                }
+                col += len;
+            }
+        }
+        let line_len: usize = line.iter().map(|s| s.text.len()).sum();
+        src_offset = (src_offset + line_len).min(content_end);
+        if src_offset < text.len() && text.as_bytes()[src_offset] == b'\r' {
+            src_offset += 1;
+        }
+        if src_offset < text.len() && text.as_bytes()[src_offset] == b'\n' {
+            src_offset += 1;
+        }
+    }
+    job
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_code_card(
     ui: &mut Ui,
     ctx: &mut RenderCtx,
@@ -1171,6 +1640,7 @@ fn render_code_card(
     cb: &CodeBlock,
     width: f32,
     visual: bool,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let mono_size = (ctx.typo.doc_font_size * 0.86).clamp(11.5, 16.0);
@@ -1196,50 +1666,7 @@ fn render_code_card(
     let inner_w = (width - pad_x * 2.0).max(80.0);
     // Build a single LayoutJob for the whole code block so wrapping and
     // selection behave consistently.
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = inner_w;
-    let mono = fonts::mono();
-    let mut total_lines = 0usize;
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            job.append(
-                "\n",
-                0.0,
-                TextFormat {
-                    font_id: FontId::new(mono_size, mono.clone()),
-                    color: p.text_primary,
-                    line_height: Some(line_height),
-                    ..Default::default()
-                },
-            );
-        }
-        total_lines += 1;
-        if line.is_empty() {
-            job.append(
-                " ",
-                0.0,
-                TextFormat {
-                    font_id: FontId::new(mono_size, mono.clone()),
-                    color: p.text_primary,
-                    line_height: Some(line_height),
-                    ..Default::default()
-                },
-            );
-            continue;
-        }
-        for span in line {
-            job.append(
-                &span.text,
-                0.0,
-                TextFormat {
-                    font_id: FontId::new(mono_size, mono.clone()),
-                    color: ctx.theme.syntax.color(span.kind),
-                    line_height: Some(line_height),
-                    ..Default::default()
-                },
-            );
-        }
-    }
+    let job = build_code_job(text, cb, &lines, ctx.theme, ctx.typo, inner_w, marks);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let content_h = galley.size().y.max(line_height);
     let card_h = header_h + content_h + pad_y * 2.0;
@@ -1317,12 +1744,14 @@ fn render_code_card(
         ],
         Stroke::new(1.0, p.code_border),
     );
-    painter.galley(
+    paint_card_text(
+        ui,
+        ctx,
+        &painter,
         Pos2::new(rect.left() + pad_x, rect.top() + header_h + pad_y),
         galley,
         p.text_primary,
     );
-    let _ = total_lines;
 
     let mut out = BlockOutput {
         rect,
@@ -1451,6 +1880,7 @@ fn render_quote(
     children: &[Block],
     width: f32,
     editor: &mut Option<&mut dyn LeafEditor>,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let was_quote = ctx.quote;
@@ -1476,7 +1906,7 @@ fn render_quote(
                         }
                         let saved_w = ctx.column_width;
                         ctx.column_width = (width - indent).max(80.0);
-                        let child_out = render_block_inner(ui, ctx, text, child, editor);
+                        let child_out = render_block_inner(ui, ctx, text, child, editor, marks);
                         ctx.column_width = saved_w;
                         out.merge(child_out);
                     }
@@ -1510,6 +1940,7 @@ fn render_list(
     list: &seemd_core::markdown::ListBlock,
     width: f32,
     editor: &mut Option<&mut dyn LeafEditor>,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let start = ui.cursor().min;
@@ -1527,19 +1958,34 @@ fn render_list(
             ui.spacing_mut().item_spacing.x = 0.0;
             // Marker column.
             let line_h = ctx.typo.doc_font_size * 1.45;
-            let (mrect, mresp) =
-                ui.allocate_exact_size(Vec2::new(marker_w, line_h), Sense::click());
+            let sense = if item.task.is_some() && ctx.mode == RenderMode::Visual {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let (mrect, mresp) = ui.allocate_exact_size(Vec2::new(marker_w, line_h), sense);
             let mut clicked_toggle = false;
-            let task = item.task;
-            if let Some(checked) = task {
+            if let (Some(checked), RenderMode::Preview) = (item.task, ctx.mode) {
+                use egui_phosphor::regular::{CHECK_CIRCLE, CIRCLE};
+                ui.painter().text(
+                    Pos2::new(mrect.left() + 9.0, mrect.center().y),
+                    Align2::CENTER_CENTER,
+                    if checked { CHECK_CIRCLE } else { CIRCLE },
+                    widgets::phosphor(16.0),
+                    if checked {
+                        p.text_secondary
+                    } else {
+                        p.text_tertiary
+                    },
+                );
+            } else if let Some(checked) = item.task {
                 let cb = Rect::from_center_size(
                     Pos2::new(mrect.left() + 9.0, mrect.center().y),
                     Vec2::splat(15.0),
                 );
-                let hovered = mresp.hovered() && ctx.mode == RenderMode::Visual;
                 let bg = if checked {
                     p.accent
-                } else if hovered {
+                } else if mresp.hovered() {
                     p.bg_hover
                 } else {
                     p.bg_editor
@@ -1561,12 +2007,7 @@ fn render_list(
                         p.text_on_accent,
                     );
                 }
-                if ctx.mode == RenderMode::Visual {
-                    let r = mresp.on_hover_cursor(CursorIcon::PointingHand);
-                    if r.clicked() {
-                        clicked_toggle = true;
-                    }
-                }
+                clicked_toggle = mresp.on_hover_cursor(CursorIcon::PointingHand).clicked();
             } else if list.ordered {
                 let number = format!("{}.", list.start as usize + idx);
                 ui.painter().text(
@@ -1606,7 +2047,7 @@ fn render_list(
                     }
                     let saved_w = ctx.column_width;
                     ctx.column_width = (width - marker_w).max(80.0);
-                    let child_out = render_block_inner(ui, ctx, text, child, editor);
+                    let child_out = render_block_inner(ui, ctx, text, child, editor, marks);
                     ctx.column_width = saved_w;
                     out.merge(child_out);
                 }
@@ -1629,6 +2070,7 @@ fn render_table(
     text: &str,
     table: &TableBlock,
     width: f32,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let cols = table.column_count().max(1);
@@ -1660,7 +2102,7 @@ fn render_table(
             let mut cells = Vec::with_capacity(cols);
             for c in 0..cols {
                 let galley = match row.cells.get(c) {
-                    Some(cell) => inline_galley(
+                    Some(cell) => inline_galley_with_marks(
                         ui,
                         text,
                         &cell.content,
@@ -1669,6 +2111,7 @@ fn render_table(
                         base,
                         f32::INFINITY,
                         true,
+                        marks,
                     ),
                     None => ui.fonts_mut(|f| {
                         f.layout_no_wrap(
@@ -1760,8 +2203,9 @@ fn render_table(
         let cell = &header_cells[c];
         let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
         paint_table_cell(
+            ui,
+            ctx,
             &painter,
-            ctx.theme,
             Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_w[c], header_h)),
             cell.galley.clone(),
             align,
@@ -1785,8 +2229,9 @@ fn render_table(
         for c in 0..cols {
             let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
             paint_table_cell(
+                ui,
+                ctx,
                 &painter,
-                ctx.theme,
                 Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_w[c], row_h)),
                 row[c].galley.clone(),
                 align,
@@ -1820,8 +2265,9 @@ fn render_table(
 }
 
 fn paint_table_cell(
+    ui: &mut Ui,
+    ctx: &RenderCtx,
     painter: &egui::Painter,
-    theme: &Theme,
     rect: Rect,
     galley: Arc<egui::Galley>,
     align: Alignment,
@@ -1834,8 +2280,14 @@ fn paint_table_cell(
         _ => rect.left() + pad_x,
     };
     let y = rect.center().y - g.y / 2.0;
-    let color = theme.palette.text_primary;
-    painter.galley(Pos2::new(x, y), galley, color);
+    paint_card_text(
+        ui,
+        ctx,
+        painter,
+        Pos2::new(x, y),
+        galley,
+        ctx.theme.palette.text_primary,
+    );
 }
 
 fn render_footnote_def(
@@ -1847,6 +2299,7 @@ fn render_footnote_def(
     children: &[Block],
     width: f32,
     editor: &mut Option<&mut dyn LeafEditor>,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let start = ui.cursor().min;
@@ -1872,7 +2325,7 @@ fn render_footnote_def(
                 if i > 0 {
                     ui.add_space(ctx.gap() * 0.5);
                 }
-                let co = render_block_inner(ui, ctx, text, child, editor);
+                let co = render_block_inner(ui, ctx, text, child, editor, marks);
                 out.merge(co);
             }
             ctx.column_width = saved;
@@ -1888,12 +2341,52 @@ fn render_footnote_def(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
+fn marked_label_galley(
+    ui: &Ui,
+    text: &str,
+    range: Range<usize>,
+    fallback: &str,
+    font: FontId,
+    color: Color32,
+    wrap_width: f32,
+    theme: &Theme,
+    marks: Option<&SearchHighlights<'_>>,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let mut append = |s: &str, mark: Option<bool>| {
+        if s.is_empty() {
+            return;
+        }
+        let mut fmt = TextFormat {
+            font_id: font.clone(),
+            color,
+            ..Default::default()
+        };
+        apply_mark_format(&mut fmt, theme, mark);
+        job.append(s, 0.0, fmt);
+    };
+    let exact = text.get(range.clone()) == Some(fallback);
+    if exact {
+        for (piece, mark) in marked_pieces(text, range, marks) {
+            append(&text[piece], mark);
+        }
+    } else {
+        append(fallback, None);
+    }
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_frontmatter(
     ui: &mut Ui,
     ctx: &mut RenderCtx,
+    text: &str,
     block: &Block,
     fm: &seemd_core::markdown::FrontMatter,
     width: f32,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let start = ui.cursor().min;
@@ -1930,34 +2423,51 @@ fn render_frontmatter(
         );
     }
     for entry in entries {
-        painter.text(
-            Pos2::new(rect.left() + pad, y + row_h / 2.0),
-            Align2::LEFT_CENTER,
+        let key_font = FontId::new(12.0, fonts::family(fonts::MONO_SEMIBOLD));
+        let key_galley = marked_label_galley(
+            ui,
+            text,
+            entry.key_range.clone(),
             &entry.key,
-            FontId::new(12.0, fonts::family(fonts::MONO_SEMIBOLD)),
+            key_font,
+            p.accent_text,
+            f32::INFINITY,
+            ctx.theme,
+            marks,
+        );
+        let key_w = key_galley.size().x;
+        paint_card_text(
+            ui,
+            ctx,
+            &painter,
+            Pos2::new(
+                rect.left() + pad,
+                y + (row_h - key_galley.size().y).max(0.0) / 2.0,
+            ),
+            key_galley,
             p.accent_text,
         );
-        let key_w = painter
-            .layout_no_wrap(
-                entry.key.clone(),
-                FontId::new(12.0, fonts::family(fonts::MONO_SEMIBOLD)),
-                p.accent_text,
-            )
-            .size()
-            .x;
         let max_val_w = (width - pad * 3.0 - key_w).max(60.0);
-        let galley = painter.layout(
-            entry.value.clone(),
+        let val_galley = marked_label_galley(
+            ui,
+            text,
+            entry.value_range.clone(),
+            &entry.value,
             FontId::new(ctx.typo.doc_font_size * 0.82, fonts::ui()),
             p.text_secondary,
             max_val_w,
+            ctx.theme,
+            marks,
         );
-        painter.galley(
+        paint_card_text(
+            ui,
+            ctx,
+            &painter,
             Pos2::new(
                 rect.left() + pad * 2.0 + key_w,
-                y + (row_h - galley.size().y).max(0.0) / 2.0,
+                y + (row_h - val_galley.size().y).max(0.0) / 2.0,
             ),
-            galley,
+            val_galley,
             p.text_secondary,
         );
         y += row_h;
@@ -1979,16 +2489,23 @@ fn render_raw_card(
     content: &Range<usize>,
     width: f32,
     label: &str,
+    marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let p = ctx.theme.palette;
     let mono_size = (ctx.typo.doc_font_size * 0.84).clamp(11.0, 15.0);
-    let raw = &text[content.clone()];
-    let galley = ui.painter().layout(
-        raw.to_string(),
-        FontId::new(mono_size, fonts::mono()),
-        p.text_secondary,
-        (width - 28.0).max(80.0),
-    );
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = (width - 28.0).max(80.0);
+    let font = FontId::new(mono_size, fonts::mono());
+    for (piece, mark) in marked_pieces(text, content.clone(), marks) {
+        let mut fmt = TextFormat {
+            font_id: font.clone(),
+            color: p.text_secondary,
+            ..Default::default()
+        };
+        apply_mark_format(&mut fmt, ctx.theme, mark);
+        job.append(&text[piece], 0.0, fmt);
+    }
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
     let card_h = galley.size().y + 46.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, card_h), Sense::hover());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
@@ -2006,7 +2523,10 @@ fn render_raw_card(
         FontId::new(10.5, fonts::ui_semibold()),
         p.text_tertiary,
     );
-    painter.galley(
+    paint_card_text(
+        ui,
+        ctx,
+        &painter,
         Pos2::new(rect.left() + 14.0, rect.top() + 34.0),
         galley,
         p.text_secondary,
@@ -2118,4 +2638,242 @@ pub fn block_gap(typo: &TypographySettings, block: &Block, next: Option<&Block>)
 /// Check whether a parsed document has any frontmatter heading-level etc.
 pub fn doc_has_blocks(parsed: &ParsedDoc) -> bool {
     !parsed.blocks.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{ResolvedTheme, Theme, TypographySettings};
+
+    fn marked_text(job: &egui::text::LayoutJob, background: Color32) -> String {
+        let mut out = String::new();
+        for section in &job.sections {
+            if section.format.background == background {
+                let range = section.byte_range.start.0..section.byte_range.end.0;
+                out.push_str(&job.text[range]);
+            }
+        }
+        out
+    }
+
+    fn inline_job_for(
+        text: &str,
+        hide_markers: bool,
+        marks: Option<&SearchHighlights<'_>>,
+    ) -> (egui::text::LayoutJob, Theme) {
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let base = InlineBase::body(&theme, &typo, false);
+        let job = inline_job_with_marks(
+            text,
+            &(0..text.len()),
+            &theme,
+            &typo,
+            &base,
+            600.0,
+            hide_markers,
+            marks,
+        );
+        (job, theme)
+    }
+
+    #[test]
+    fn inline_marks_map_through_formatting_and_unicode() {
+        let text = "Intro **bold** and *café*.";
+        let bold = text.find("bold").unwrap();
+        let cafe = text.find("café").unwrap();
+        let matches = vec![bold..bold + 4, cafe..cafe + "café".len()];
+        let marks = SearchHighlights::new(&matches, 1, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&marks));
+        let p = theme.palette;
+        assert_eq!(job.text, "Intro bold and café.");
+        assert_eq!(marked_text(&job, p.mark_bg), "bold");
+        assert_eq!(marked_text(&job, p.accent), "café");
+        for section in &job.sections {
+            if section.format.background == p.accent {
+                assert_eq!(section.format.color, p.text_on_accent);
+            }
+            if section.format.background == p.mark_bg {
+                assert_ne!(section.format.color, p.text_on_accent);
+            }
+        }
+    }
+
+    #[test]
+    fn inline_marks_span_hidden_markers_but_ignore_hidden_only_matches() {
+        let text = "**bold**";
+        let whole_range = 0..8;
+        let whole = SearchHighlights::new(std::slice::from_ref(&whole_range), 0, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&whole));
+        assert_eq!(job.text, "bold");
+        assert_eq!(marked_text(&job, theme.palette.accent), "bold");
+
+        let marker_range = 0..2;
+        let markers = SearchHighlights::new(std::slice::from_ref(&marker_range), 0, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&markers));
+        assert_eq!(job.text, "bold");
+        assert!(marked_text(&job, theme.palette.mark_bg).is_empty());
+        assert!(marked_text(&job, theme.palette.accent).is_empty());
+
+        let normal = SearchHighlights::new(std::slice::from_ref(&whole_range), 1, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&normal));
+        assert_eq!(marked_text(&job, theme.palette.mark_bg), "bold");
+        assert!(marked_text(&job, theme.palette.accent).is_empty());
+
+        let mixed = "one **two** three";
+        let all_range = 0..mixed.len();
+        let all = SearchHighlights::new(std::slice::from_ref(&all_range), 0, Some(7), 1);
+        let (job, theme) = inline_job_for(mixed, true, Some(&all));
+        assert_eq!(job.text, "one two three");
+        assert_eq!(marked_text(&job, theme.palette.accent), "one two three");
+    }
+
+    #[test]
+    fn inline_marks_handle_links_math_and_invalid_ranges() {
+        let text = "See [docs](https://example.com) and $x^2$.";
+        let docs = text.find("docs").unwrap();
+        let url = text.find("example").unwrap();
+        let math = text.find("x^2").unwrap();
+
+        let link_range = docs..docs + 4;
+        let link = SearchHighlights::new(std::slice::from_ref(&link_range), 1, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&link));
+        assert_eq!(marked_text(&job, theme.palette.mark_bg), "docs");
+
+        let url_range = url..url + 7;
+        let url_only = SearchHighlights::new(std::slice::from_ref(&url_range), 1, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&url_only));
+        assert!(marked_text(&job, theme.palette.mark_bg).is_empty());
+
+        let math_range = math..math + 3;
+        let math_marks = SearchHighlights::new(std::slice::from_ref(&math_range), 1, Some(7), 1);
+        let (job, theme) = inline_job_for(text, true, Some(&math_marks));
+        assert!(job.text.contains("x²"));
+        assert_eq!(marked_text(&job, theme.palette.mark_bg), "x²");
+
+        let unicode = "héllo café";
+        let cafe = unicode.find("café").unwrap();
+        let unicode_range = cafe..cafe + "café".len();
+        let unicode_marks =
+            SearchHighlights::new(std::slice::from_ref(&unicode_range), 1, Some(7), 1);
+        let (job, theme) = inline_job_for(unicode, true, Some(&unicode_marks));
+        assert_eq!(marked_text(&job, theme.palette.mark_bg), "café");
+
+        // Stale out-of-bounds and mid-codepoint ranges are ignored.
+        let stale_ranges = [0..999, 1..2, cafe + 3..cafe + 4];
+        let stale = SearchHighlights::new(&stale_ranges, 1, Some(7), 1);
+        let (job, theme) = inline_job_for(unicode, true, Some(&stale));
+        assert!(marked_text(&job, theme.palette.mark_bg).is_empty());
+        assert!(marked_text(&job, theme.palette.accent).is_empty());
+    }
+
+    #[test]
+    fn code_job_marks_map_across_crlf_and_unicode() {
+        let text = "```rust\r\nfn main() {\r\n    let café = 1;\r\n}\r\n```\r\n";
+        let parsed = seemd_core::parse_markdown(text);
+        let cb = parsed
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                BlockKind::CodeBlock(cb) => Some(cb),
+                _ => None,
+            })
+            .expect("code block");
+        let cafe = text.find("café").unwrap();
+        let lines = highlight_code(&text[cb.content.clone()], &cb.info);
+        let theme = Theme::new(ResolvedTheme::Dark);
+        let typo = TypographySettings::default();
+        let cafe_range = cafe..cafe + "café".len();
+        let marks = SearchHighlights::new(std::slice::from_ref(&cafe_range), 0, Some(7), 1);
+        let job = build_code_job(text, cb, &lines, &theme, &typo, 400.0, Some(&marks));
+        assert!(job.text.contains("café"));
+        assert_eq!(marked_text(&job, theme.palette.accent), "café");
+
+        let stale_range = cafe..9999;
+        let stale = SearchHighlights::new(std::slice::from_ref(&stale_range), 0, Some(7), 1);
+        let job = build_code_job(text, cb, &lines, &theme, &typo, 400.0, Some(&stale));
+        assert!(marked_text(&job, theme.palette.accent).is_empty());
+    }
+
+    #[test]
+    fn source_job_text_is_byte_exact_in_both_themes() {
+        let text =
+            "---\ntitle: café\n---\n# **Bold** café\n\n- item `code`\n\n```rust\nfn x() {}\n```\n";
+        let parsed = seemd_core::parse_markdown(text);
+        let typo = TypographySettings::default();
+        for theme in [
+            Theme::new(ResolvedTheme::Light),
+            Theme::new(ResolvedTheme::Dark),
+        ] {
+            let mut code = CodeCache::new();
+            let mut cache = crate::views::source::StyleCache::new();
+            let job = crate::views::source::build_markdown_job_range(
+                text,
+                Some(&parsed),
+                &theme,
+                &typo,
+                &mut code,
+                &mut cache,
+                700.0,
+                0..text.len(),
+            );
+            assert_eq!(job.text, text);
+        }
+    }
+
+    #[test]
+    fn source_highlights_paint_visible_rows_and_active_colors() {
+        let theme = Theme::new(ResolvedTheme::Light);
+        let p = theme.palette;
+        let text = "héllo world\nsecond line";
+        let make_job = || {
+            egui::text::LayoutJob::simple(
+                text.to_string(),
+                FontId::new(14.0, FontFamily::Monospace),
+                Color32::BLACK,
+                500.0,
+            )
+        };
+        egui::__run_test_ui(|ui| {
+            let base = ui.fonts_mut(|f| f.layout_job(make_job()));
+            let base_indices: usize = base.rows.iter().map(|r| r.visuals.mesh.indices.len()).sum();
+            let world = 7..12;
+            let marks = SearchHighlights::new(std::slice::from_ref(&world), 0, Some(1), 1);
+            let out = source_galley_with_highlights(&base, text, &marks, 0..text.len(), &theme)
+                .expect("active highlight");
+            assert!(out.rows[0]
+                .visuals
+                .mesh
+                .vertices
+                .iter()
+                .any(|v| v.color == p.accent));
+            assert!(out.rows[0]
+                .visuals
+                .mesh
+                .vertices
+                .iter()
+                .any(|v| v.color == p.text_on_accent));
+            let base_after: usize = base.rows.iter().map(|r| r.visuals.mesh.indices.len()).sum();
+            assert_eq!(base_after, base_indices, "base galley must not be mutated");
+
+            // Matches outside the visible byte window are not painted.
+            assert!(source_galley_with_highlights(&base, text, &marks, 0..4, &theme).is_none());
+            // Stale out-of-bounds and mid-codepoint ranges are ignored.
+            let stale_ranges = [7..999, 1..2];
+            let stale = SearchHighlights::new(&stale_ranges, 0, Some(1), 1);
+            assert!(
+                source_galley_with_highlights(&base, text, &stale, 0..text.len(), &theme).is_none()
+            );
+            // An ordinary (non-active) mark uses the mark token.
+            let normal = SearchHighlights::new(std::slice::from_ref(&world), 1, Some(1), 1);
+            let out2 = source_galley_with_highlights(&base, text, &normal, 0..text.len(), &theme)
+                .expect("normal highlight");
+            assert!(out2.rows[0]
+                .visuals
+                .mesh
+                .vertices
+                .iter()
+                .any(|v| v.color == p.mark_bg));
+        });
+    }
 }
