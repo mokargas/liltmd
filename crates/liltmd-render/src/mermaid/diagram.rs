@@ -1,12 +1,18 @@
+use std::sync::Arc;
+
 use egui::{vec2, CornerRadius, FontId, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 
-use super::layout::{layout_flowchart, layout_sequence};
+use super::layout::{layout_flowchart, layout_sequence, FlowLayout, SeqLayout};
 use super::paint::{paint_flow, paint_sequence};
-use super::parser::{parse_flowchart, parse_sequence, Flowchart, SequenceDiagram};
+use super::parser::{parse_flowchart, parse_sequence};
 use super::MermaidStyle;
+use crate::cache::{font_probe, with_cache, FontProbe, LruCache};
 
 pub(super) const MAX_HEIGHT: f32 = 2000.0;
 const MAX_CARD_RAW_H: f32 = 220.0;
+const MERMAID_CACHE_ID: &str = "liltmd-render::mermaid-layouts";
+pub(super) const MERMAID_CACHE_CAP: usize = 32;
+const MERMAID_MAX_SRC_BYTES: usize = 32 * 1024;
 
 /// Uniform-fit math: returns the scale factor and the allocated size (height
 /// capped at `MAX_HEIGHT`). Never divides by zero or produces NaN.
@@ -114,44 +120,222 @@ fn sanitize_font_px(px: f32) -> f32 {
     }
 }
 
-fn show_flow(ui: &mut Ui, fc: &Flowchart, style: &MermaidStyle) -> Response {
-    let font_px = sanitize_font_px(style.font_px);
-    let layout = {
-        let painter = ui.painter();
-        let measure = |t: &str, px: f32| -> Vec2 {
-            painter
-                .layout_no_wrap(t.to_string(), FontId::proportional(px), style.text)
-                .size()
-        };
-        layout_flowchart(fc, font_px, &measure)
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DiagramKey {
+    src: String,
+    font_px_bits: u32,
+}
+
+#[derive(Clone)]
+enum CachedFlow {
+    Layout(Arc<FlowLayout>),
+    ParseError,
+}
+
+#[derive(Clone)]
+enum CachedSequence {
+    Layout(Arc<SeqLayout>),
+    ParseError,
+}
+
+#[derive(Clone)]
+struct MermaidCache {
+    fonts: Option<FontProbe>,
+    flow: LruCache<DiagramKey, CachedFlow>,
+    sequence: LruCache<DiagramKey, CachedSequence>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl Default for MermaidCache {
+    fn default() -> Self {
+        Self {
+            fonts: None,
+            flow: LruCache::new(MERMAID_CACHE_CAP),
+            sequence: LruCache::new(MERMAID_CACHE_CAP),
+            #[cfg(test)]
+            hits: 0,
+            #[cfg(test)]
+            misses: 0,
+        }
+    }
+}
+
+impl MermaidCache {
+    fn refresh_fonts(&mut self, probe: &FontProbe) {
+        if self.fonts.as_ref() != Some(probe) {
+            self.flow.clear();
+            self.sequence.clear();
+            self.fonts = Some(probe.clone());
+        }
+    }
+}
+
+fn cached_flow(ui: &Ui, src: &str, font_px: f32, style: &MermaidStyle) -> CachedFlow {
+    let key = DiagramKey {
+        src: src.to_string(),
+        font_px_bits: font_px.to_bits(),
     };
+    let probe = font_probe(ui.ctx());
+    let cached = with_cache::<MermaidCache, _>(ui.ctx(), MERMAID_CACHE_ID, |cache| {
+        cache.refresh_fonts(&probe);
+        let hit = cache.flow.get(&key).cloned();
+        #[cfg(test)]
+        if hit.is_some() {
+            cache.hits += 1;
+        } else {
+            cache.misses += 1;
+        }
+        hit
+    });
+    if let Some(cached) = cached {
+        return cached;
+    }
+
+    let outcome = match parse_flowchart(src) {
+        Ok(fc) => {
+            let painter = ui.painter();
+            let measure = |t: &str, px: f32| -> Vec2 {
+                painter
+                    .layout_no_wrap(t.to_string(), FontId::proportional(px), style.text)
+                    .size()
+            };
+            CachedFlow::Layout(Arc::new(layout_flowchart(&fc, font_px, &measure)))
+        }
+        Err(_) => CachedFlow::ParseError,
+    };
+    let insert_probe = font_probe(ui.ctx());
+    with_cache::<MermaidCache, _>(ui.ctx(), MERMAID_CACHE_ID, |cache| {
+        cache.refresh_fonts(&insert_probe);
+        if key.src.len() <= MERMAID_MAX_SRC_BYTES {
+            cache.flow.insert(key, outcome.clone());
+        }
+    });
+    outcome
+}
+
+fn cached_sequence(ui: &Ui, src: &str, font_px: f32, style: &MermaidStyle) -> CachedSequence {
+    let key = DiagramKey {
+        src: src.to_string(),
+        font_px_bits: font_px.to_bits(),
+    };
+    let probe = font_probe(ui.ctx());
+    let cached = with_cache::<MermaidCache, _>(ui.ctx(), MERMAID_CACHE_ID, |cache| {
+        cache.refresh_fonts(&probe);
+        let hit = cache.sequence.get(&key).cloned();
+        #[cfg(test)]
+        if hit.is_some() {
+            cache.hits += 1;
+        } else {
+            cache.misses += 1;
+        }
+        hit
+    });
+    if let Some(cached) = cached {
+        return cached;
+    }
+
+    let outcome = match parse_sequence(src) {
+        Ok(seq) => {
+            let painter = ui.painter();
+            let measure = |t: &str, px: f32| -> Vec2 {
+                painter
+                    .layout_no_wrap(t.to_string(), FontId::proportional(px), style.text)
+                    .size()
+            };
+            CachedSequence::Layout(Arc::new(layout_sequence(&seq, font_px, &measure)))
+        }
+        Err(_) => CachedSequence::ParseError,
+    };
+    let insert_probe = font_probe(ui.ctx());
+    with_cache::<MermaidCache, _>(ui.ctx(), MERMAID_CACHE_ID, |cache| {
+        cache.refresh_fonts(&insert_probe);
+        if key.src.len() <= MERMAID_MAX_SRC_BYTES {
+            cache.sequence.insert(key, outcome.clone());
+        }
+    });
+    outcome
+}
+
+fn show_flow_source(ui: &mut Ui, src: &str, style: &MermaidStyle) -> Response {
+    let font_px = sanitize_font_px(style.font_px);
+    match cached_flow(ui, src, font_px, style) {
+        CachedFlow::Layout(layout) => show_flow_layout(ui, &layout, font_px, style),
+        CachedFlow::ParseError => show_card(
+            ui,
+            "Mermaid · flowchart · parse error",
+            Some(src),
+            false,
+            true,
+            style,
+        ),
+    }
+}
+
+fn show_sequence_source(ui: &mut Ui, src: &str, style: &MermaidStyle) -> Response {
+    let font_px = sanitize_font_px(style.font_px);
+    match cached_sequence(ui, src, font_px, style) {
+        CachedSequence::Layout(layout) => show_sequence_layout(ui, &layout, font_px, style),
+        CachedSequence::ParseError => show_card(
+            ui,
+            "Mermaid · sequenceDiagram · parse error",
+            Some(src),
+            false,
+            true,
+            style,
+        ),
+    }
+}
+
+fn show_flow_layout(
+    ui: &mut Ui,
+    layout: &FlowLayout,
+    font_px: f32,
+    style: &MermaidStyle,
+) -> Response {
     let (k, size) = compute_fit(layout.width, layout.height, ui.available_width());
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let mut s = *style;
     s.font_px = font_px;
-    paint_flow(&painter, rect.min, k, &layout, &s);
+    paint_flow(&painter, rect.min, k, layout, &s);
     response
 }
 
-fn show_sequence(ui: &mut Ui, seq: &SequenceDiagram, style: &MermaidStyle) -> Response {
-    let font_px = sanitize_font_px(style.font_px);
-    let layout = {
-        let painter = ui.painter();
-        let measure = |t: &str, px: f32| -> Vec2 {
-            painter
-                .layout_no_wrap(t.to_string(), FontId::proportional(px), style.text)
-                .size()
-        };
-        layout_sequence(seq, font_px, &measure)
-    };
+fn show_sequence_layout(
+    ui: &mut Ui,
+    layout: &SeqLayout,
+    font_px: f32,
+    style: &MermaidStyle,
+) -> Response {
     let (k, size) = compute_fit(layout.width, layout.height, ui.available_width());
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let mut s = *style;
     s.font_px = font_px;
-    paint_sequence(&painter, rect.min, k, &layout, &s);
+    paint_sequence(&painter, rect.min, k, layout, &s);
     response
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct MermaidCacheStats {
+    pub hits: usize,
+    pub misses: usize,
+    pub flow_len: usize,
+    pub sequence_len: usize,
+}
+
+#[cfg(test)]
+pub(super) fn cache_stats(ctx: &egui::Context) -> MermaidCacheStats {
+    with_cache::<MermaidCache, _>(ctx, MERMAID_CACHE_ID, |cache| MermaidCacheStats {
+        hits: cache.hits,
+        misses: cache.misses,
+        flow_len: cache.flow.len(),
+        sequence_len: cache.sequence.len(),
+    })
 }
 
 /// Fallback card: header line plus either raw monospace source or an
@@ -244,27 +428,7 @@ pub fn show_mermaid(ui: &mut Ui, src: &str, style: &MermaidStyle) -> Response {
             false,
             style,
         ),
-        DiagramKind::Flowchart => match parse_flowchart(src) {
-            Ok(fc) => show_flow(ui, &fc, style),
-            Err(_) => show_card(
-                ui,
-                "Mermaid · flowchart · parse error",
-                Some(src),
-                false,
-                true,
-                style,
-            ),
-        },
-        DiagramKind::Sequence => match parse_sequence(src) {
-            Ok(seq) => show_sequence(ui, &seq, style),
-            Err(_) => show_card(
-                ui,
-                "Mermaid · sequenceDiagram · parse error",
-                Some(src),
-                false,
-                true,
-                style,
-            ),
-        },
+        DiagramKind::Flowchart => show_flow_source(ui, src, style),
+        DiagramKind::Sequence => show_sequence_source(ui, src, style),
     }
 }

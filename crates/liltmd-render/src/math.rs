@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 use egui::{Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 
+use crate::cache::{font_probe, with_cache, FontProbe, LruCache};
+
 /// Visual parameters for math rendering.
 #[derive(Debug, Clone, Copy)]
 pub struct MathStyle {
@@ -1019,7 +1021,8 @@ enum Draw {
     Text {
         x: f32,
         y: f32,
-        galley: Arc<egui::Galley>,
+        text: String,
+        font_px: f32,
         color: Color32,
     },
     Line {
@@ -1068,12 +1071,13 @@ struct Layouter<'a> {
 }
 
 impl Layouter<'_> {
-    fn text(&self, s: &str, px: f32, color: Color32) -> (Arc<egui::Galley>, f32, f32) {
+    fn text(&self, s: &str, px: f32, color: Color32) -> (f32, f32, f32) {
         let galley = self
             .ctx
             .fonts_mut(|f| f.layout_no_wrap(s.to_string(), FontId::proportional(px), color));
+        let w = galley.size().x;
         let h = galley.size().y;
-        (galley, h * 0.76, h * 0.26)
+        (w, h * 0.76, h * 0.26)
     }
 
     fn layout(&self, node: &Node, px: f32, display: bool) -> LBox {
@@ -1101,15 +1105,16 @@ impl Layouter<'_> {
                     TextKind::Variable => px,
                     TextKind::Upright => px,
                 };
-                let (galley, asc, desc) = self.text(s, size, self.color);
+                let (width, asc, desc) = self.text(s, size, self.color);
                 LBox {
-                    width: galley.size().x,
+                    width,
                     ascent: asc,
                     descent: desc,
                     draw: Draw::Text {
                         x: 0.0,
                         y: -asc,
-                        galley,
+                        text: s.clone(),
+                        font_px: size,
                         color: self.color,
                     },
                 }
@@ -1268,8 +1273,7 @@ impl Layouter<'_> {
                 sub,
             } => {
                 let op_px = if display { px * 1.6 } else { px * 1.18 };
-                let (galley, asc, desc) = self.text(symbol, op_px, self.color);
-                let op_w = galley.size().x;
+                let (op_w, asc, desc) = self.text(symbol, op_px, self.color);
                 let op = LBox {
                     width: op_w,
                     ascent: asc,
@@ -1277,7 +1281,8 @@ impl Layouter<'_> {
                     draw: Draw::Text {
                         x: 0.0,
                         y: -asc,
-                        galley,
+                        text: symbol.clone(),
+                        font_px: op_px,
                         color: self.color,
                     },
                 };
@@ -1829,12 +1834,14 @@ fn shift(draw: Draw, dx: f32, dy: f32) -> Draw {
         Draw::Text {
             x,
             y,
-            galley,
+            text,
+            font_px,
             color,
         } => Draw::Text {
             x: x + dx,
             y: y + dy,
-            galley,
+            text,
+            font_px,
             color,
         },
         Draw::Line { a, b, width } => Draw::Line {
@@ -1898,10 +1905,12 @@ fn paint(painter: &egui::Painter, draw: &Draw, origin: Pos2, color: Color32, str
         Draw::Text {
             x,
             y,
-            galley,
+            text,
+            font_px,
             color: c,
         } => {
-            painter.galley(origin + Vec2::new(*x, *y), galley.clone(), *c);
+            let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(*font_px), *c);
+            painter.galley(origin + Vec2::new(*x, *y), galley, *c);
         }
         Draw::Line { a, b, width } => {
             painter.line_segment(
@@ -1944,9 +1953,12 @@ pub fn math_size_for(ctx: &egui::Context, style: &MathStyle, src: &str, display:
     if trimmed.is_empty() {
         return Vec2::new(0.0, style.font_px);
     }
-    let (b, px, _pad_y, _height) = layout_math(ctx, trimmed, display, style);
-    let pad_y = px * 0.14;
-    Vec2::new(b.width.max(1.0), (b.height() + pad_y * 2.0).max(px * 0.9))
+    let layout = layout_math(ctx, trimmed, display, style);
+    let pad_y = layout.px * 0.14;
+    Vec2::new(
+        layout.b.width.max(1.0),
+        (layout.b.height() + pad_y * 2.0).max(layout.px * 0.9),
+    )
 }
 
 /// Measure math without painting. Returns (width, height).
@@ -1954,12 +1966,82 @@ pub fn math_size(ui: &Ui, src: &str, display: bool, style: &MathStyle) -> Vec2 {
     math_size_for(ui.ctx(), style, src, display)
 }
 
+const MATH_CACHE_ID: &str = "liltmd-render::math-layouts";
+const MATH_CACHE_CAP: usize = 64;
+const MATH_MAX_SRC_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MathKey {
+    src: String,
+    display: bool,
+    font_px_bits: u32,
+    color: [u8; 4],
+}
+
+struct CachedMath {
+    b: LBox,
+    px: f32,
+}
+
+#[derive(Clone)]
+struct MathCache {
+    fonts: Option<FontProbe>,
+    entries: LruCache<MathKey, Arc<CachedMath>>,
+    #[cfg(test)]
+    hits: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl Default for MathCache {
+    fn default() -> Self {
+        Self {
+            fonts: None,
+            entries: LruCache::new(MATH_CACHE_CAP),
+            #[cfg(test)]
+            hits: 0,
+            #[cfg(test)]
+            misses: 0,
+        }
+    }
+}
+
 fn layout_math(
     ctx: &egui::Context,
     trimmed: &str,
     display: bool,
     style: &MathStyle,
-) -> (LBox, f32, f32, f32) {
+) -> Arc<CachedMath> {
+    let key = MathKey {
+        src: trimmed.to_string(),
+        display,
+        font_px_bits: style.font_px.to_bits(),
+        color: [
+            style.color.r(),
+            style.color.g(),
+            style.color.b(),
+            style.color.a(),
+        ],
+    };
+    let probe = font_probe(ctx);
+    let cached = with_cache::<MathCache, _>(ctx, MATH_CACHE_ID, |cache| {
+        if cache.fonts.as_ref() != Some(&probe) {
+            cache.entries.clear();
+            cache.fonts = Some(probe.clone());
+        }
+        let hit = cache.entries.get(&key).cloned();
+        #[cfg(test)]
+        if hit.is_some() {
+            cache.hits += 1;
+        } else {
+            cache.misses += 1;
+        }
+        hit
+    });
+    if let Some(cached) = cached {
+        return cached;
+    }
+
     let node = parse_latex(trimmed);
     let px = if display {
         style.font_px * 1.06
@@ -1971,9 +2053,26 @@ fn layout_math(
         color: style.color,
     };
     let b = layouter.layout(&node, px, display);
-    let pad_y = px * 0.14;
-    let height = (b.height() + pad_y * 2.0).max(px * 0.9);
-    (b, px, pad_y, height)
+    let layout = Arc::new(CachedMath { b, px });
+
+    let insert_probe = font_probe(ctx);
+    with_cache::<MathCache, _>(ctx, MATH_CACHE_ID, |cache| {
+        if cache.fonts.as_ref() != Some(&insert_probe) {
+            cache.entries.clear();
+            cache.fonts = Some(insert_probe);
+        }
+        if key.src.len() <= MATH_MAX_SRC_BYTES {
+            cache.entries.insert(key, layout.clone());
+        }
+    });
+    layout
+}
+
+#[cfg(test)]
+fn math_cache_stats(ctx: &egui::Context) -> (usize, usize, usize) {
+    with_cache::<MathCache, _>(ctx, MATH_CACHE_ID, |cache| {
+        (cache.hits, cache.misses, cache.entries.len())
+    })
 }
 
 /// Paint a laid-out math box inside `rect`, centered horizontally, scaled down
@@ -2019,9 +2118,11 @@ pub fn show_math_in(ui: &mut Ui, src: &str, width: f32, display: bool, style: &M
             ui.allocate_exact_size(Vec2::new(width, style.font_px), Sense::hover());
         return style.font_px;
     }
-    let (b, _px, pad_y, height) = layout_math(ui.ctx(), trimmed, display, style);
+    let layout = layout_math(ui.ctx(), trimmed, display, style);
+    let pad_y = layout.px * 0.14;
+    let height = (layout.b.height() + pad_y * 2.0).max(layout.px * 0.9);
     let (rect, _response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    paint_math(ui.painter(), &b, pad_y, rect, display, style);
+    paint_math(ui.painter(), &layout.b, pad_y, rect, display, style);
     height
 }
 
@@ -2033,8 +2134,10 @@ pub fn show_math(ui: &mut Ui, src: &str, display: bool, style: &MathStyle) -> Re
             ui.allocate_exact_size(Vec2::new(0.0, style.font_px), Sense::hover());
         return response;
     }
-    let (b, _px, pad_y, height) = layout_math(ui.ctx(), trimmed, display, style);
-    let width = b.width.max(1.0);
+    let layout = layout_math(ui.ctx(), trimmed, display, style);
+    let pad_y = layout.px * 0.14;
+    let height = (layout.b.height() + pad_y * 2.0).max(layout.px * 0.9);
+    let width = layout.b.width.max(1.0);
     let available = ui.available_width();
     let alloc_w = if display && available.is_finite() && available > width {
         available
@@ -2042,7 +2145,7 @@ pub fn show_math(ui: &mut Ui, src: &str, display: bool, style: &MathStyle) -> Re
         width
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(alloc_w, height), Sense::hover());
-    paint_math(ui.painter(), &b, pad_y, rect, display, style);
+    paint_math(ui.painter(), &layout.b, pad_y, rect, display, style);
     response
 }
 
@@ -2057,7 +2160,8 @@ fn scale_draw(draw: &Draw, s: f32) -> Draw {
         Draw::Text {
             x,
             y,
-            galley,
+            text,
+            font_px,
             color,
         } => {
             // Galley sizes are fixed; for the rare fit-to-width case we scale
@@ -2066,7 +2170,8 @@ fn scale_draw(draw: &Draw, s: f32) -> Draw {
             Draw::Text {
                 x: x * s,
                 y: y * s,
-                galley: galley.clone(),
+                text: text.clone(),
+                font_px: *font_px,
                 color: *color,
             }
         }
@@ -2469,5 +2574,93 @@ mod tests {
         assert_eq!(response_rect.height(), style.font_px);
         assert_eq!(laid_out_height, style.font_px);
         assert_eq!(measured, Vec2::new(0.0, style.font_px));
+    }
+
+    fn render_math_on(
+        ctx: &egui::Context,
+        src: &str,
+        display: bool,
+        style: &MathStyle,
+    ) -> (f32, Vec<(Pos2, String)>) {
+        let mut height = 0.0;
+        let mut texts = Vec::new();
+        let mut lines = 0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            height = show_math_in(ui, src, 500.0, display, style);
+        });
+        for clipped in &out.shapes {
+            collect_math_shapes(&clipped.shape, &mut texts, &mut lines);
+        }
+        out.textures_delta.clear();
+        (height, texts)
+    }
+
+    fn altered_font_definitions() -> egui::FontDefinitions {
+        let mut defs = egui::FontDefinitions::default();
+        defs.families.insert(
+            egui::FontFamily::Name("liltmd-test-font".into()),
+            Vec::new(),
+        );
+        defs
+    }
+
+    #[test]
+    fn math_cache_reuses_and_invalidates() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let style = MathStyle::default();
+        let src = "\\frac{a}{b} + x_i^2";
+
+        let (height_a, texts_a) = render_math_on(&ctx, src, true, &style);
+        assert_eq!(math_cache_stats(&ctx), (0, 1, 1));
+
+        let (height_b, texts_b) = render_math_on(&ctx, src, true, &style);
+        assert_eq!(math_cache_stats(&ctx), (1, 1, 1));
+        assert_eq!(height_a, height_b);
+        assert_eq!(texts_a, texts_b);
+
+        // A different source is a separate entry, not a stale reuse.
+        let (_, other_texts) = render_math_on(&ctx, "x^2", true, &style);
+        assert_eq!(math_cache_stats(&ctx), (1, 2, 2));
+        assert!(has_text(&other_texts, "x"));
+
+        // Style changes are part of the key.
+        let mut color_style = style;
+        color_style.color = Color32::from_rgb(10, 20, 30);
+        let _ = render_math_on(&ctx, src, true, &color_style);
+        assert_eq!(math_cache_stats(&ctx), (1, 3, 3));
+
+        let mut size_style = style;
+        size_style.font_px += 6.0;
+        let (height_big, _) = render_math_on(&ctx, src, true, &size_style);
+        assert_eq!(math_cache_stats(&ctx), (1, 4, 4));
+        assert!(height_big > height_a, "font size change should reflow");
+
+        // Replacing font definitions invalidates every cached layout.
+        ctx.set_fonts(altered_font_definitions());
+        let (height_changed, texts_changed) = render_math_on(&ctx, src, true, &style);
+        assert_eq!(math_cache_stats(&ctx), (1, 5, 1));
+        assert!(height_changed.is_finite() && height_changed > 0.0);
+        assert!(has_text(&texts_changed, "a"));
+
+        let _ = render_math_on(&ctx, src, true, &style);
+        assert_eq!(math_cache_stats(&ctx), (2, 5, 1));
+    }
+
+    #[test]
+    fn math_cache_is_bounded() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let style = MathStyle::default();
+        let total = MATH_CACHE_CAP + 8;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for i in 0..total {
+                let src = format!("x_{{{i}}}");
+                let _ = math_size_for(ui.ctx(), &style, &src, true);
+            }
+        });
+        out.textures_delta.clear();
+        let (hits, misses, len) = math_cache_stats(&ctx);
+        assert_eq!((hits, misses, len), (0, total, MATH_CACHE_CAP));
     }
 }

@@ -2,7 +2,9 @@ use std::collections::HashSet;
 
 use egui::{vec2, Pos2, Rect, Shape, Vec2};
 
-use super::diagram::{classify, compute_fit, show_mermaid, DiagramKind, MAX_HEIGHT};
+use super::diagram::{
+    cache_stats, classify, compute_fit, show_mermaid, DiagramKind, MAX_HEIGHT, MERMAID_CACHE_CAP,
+};
 use super::layout::{
     layout_flowchart, layout_sequence, MAX_EDGE_LABEL_W, MAX_NODE_TEXT_W, NODE_PAD_X, PAD,
 };
@@ -46,14 +48,16 @@ fn collect_rendered(shape: &Shape, texts: &mut Vec<(Pos2, String)>, tags: &mut V
     }
 }
 
-fn render_mermaid(src: &str, max_width: f32) -> (Rect, Vec<(Pos2, String)>, Vec<String>) {
-    let ctx = egui::Context::default();
-    ctx.set_fonts(egui::FontDefinitions::default());
+fn render_mermaid_in(
+    ctx: &egui::Context,
+    src: &str,
+    max_width: f32,
+    style: &MermaidStyle,
+) -> (Rect, Vec<(Pos2, String)>, Vec<String>) {
     let mut rect = Rect::NOTHING;
     let mut out = ctx.run_ui(Default::default(), |ui| {
         ui.set_max_width(max_width);
-        let style = MermaidStyle::default();
-        rect = show_mermaid(ui, src, &style).rect;
+        rect = show_mermaid(ui, src, style).rect;
     });
     let mut texts = Vec::new();
     let mut tags = Vec::new();
@@ -62,6 +66,21 @@ fn render_mermaid(src: &str, max_width: f32) -> (Rect, Vec<(Pos2, String)>, Vec<
     }
     out.textures_delta.clear();
     (rect, texts, tags)
+}
+
+fn render_mermaid(src: &str, max_width: f32) -> (Rect, Vec<(Pos2, String)>, Vec<String>) {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    render_mermaid_in(&ctx, src, max_width, &MermaidStyle::default())
+}
+
+fn altered_font_definitions() -> egui::FontDefinitions {
+    let mut defs = egui::FontDefinitions::default();
+    defs.families.insert(
+        egui::FontFamily::Name("liltmd-test-font".into()),
+        Vec::new(),
+    );
+    defs
 }
 
 fn signature(src: &str) -> Vec<String> {
@@ -636,6 +655,92 @@ fn all_render_paths_and_arbitrary_inputs_never_panic() {
             );
         }
     });
+}
+
+#[test]
+fn mermaid_cache_reuses_and_invalidates() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    let style = MermaidStyle::default();
+    let src = "flowchart TD\n A[Alpha] --> B[Beta]\n";
+
+    let (rect_a, texts_a, tags_a) = render_mermaid_in(&ctx, src, 800.0, &style);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (0, 1, 1, 0)
+    );
+
+    let (rect_b, texts_b, tags_b) = render_mermaid_in(&ctx, src, 800.0, &style);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(rect_a, rect_b);
+    assert_eq!(texts_a, texts_b);
+    assert_eq!(tags_a, tags_b);
+
+    let seq_src = "sequenceDiagram\n participant A\n participant B\n A->>B: Hello\n";
+    let _ = render_mermaid_in(&ctx, seq_src, 800.0, &style);
+    let _ = render_mermaid_in(&ctx, seq_src, 800.0, &style);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (2, 2, 1, 1)
+    );
+
+    let other = "flowchart TD\n A[One] --> C[Three]\n";
+    let _ = render_mermaid_in(&ctx, other, 800.0, &style);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (2, 3, 2, 1)
+    );
+
+    let mut bigger = style;
+    bigger.font_px += 6.0;
+    let _ = render_mermaid_in(&ctx, src, 800.0, &bigger);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (2, 4, 3, 1)
+    );
+
+    // Replacing fonts clears cached geometry and paints fresh galleys.
+    ctx.set_fonts(altered_font_definitions());
+    let (rect_changed, texts_changed, _) = render_mermaid_in(&ctx, src, 800.0, &style);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (2, 5, 1, 0)
+    );
+    assert!(rect_changed.width() > 0.0 && rect_changed.height() > 0.0);
+    assert!(has_text(&texts_changed, "Alpha"));
+
+    let _ = render_mermaid_in(&ctx, src, 800.0, &style);
+    let stats = cache_stats(&ctx);
+    assert_eq!(
+        (stats.hits, stats.misses, stats.flow_len, stats.sequence_len),
+        (3, 5, 1, 0)
+    );
+}
+
+#[test]
+fn mermaid_cache_is_bounded() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    let style = MermaidStyle::default();
+    let total = MERMAID_CACHE_CAP + 5;
+    for i in 0..total {
+        let src = format!("flowchart TD\n A{i}[Node{i}] --> B{i}[Next{i}]\n");
+        let _ = render_mermaid_in(&ctx, &src, 800.0, &style);
+    }
+    let stats = cache_stats(&ctx);
+    assert_eq!(stats.hits, 0);
+    assert_eq!(stats.misses, total);
+    assert_eq!(stats.flow_len, MERMAID_CACHE_CAP);
+    assert_eq!(stats.sequence_len, 0);
 }
 
 #[test]
