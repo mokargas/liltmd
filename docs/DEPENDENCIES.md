@@ -160,9 +160,10 @@ is GPL-only or AGPL.
   cargo build --release --offline --locked -p seemd-app
   ```
 
-- **Icons:** `python scripts/make_icon.py` regenerates every file in
-  `assets/icons/` deterministically from Pillow. It uses 4x supersampling and
-  LANCZOS downsampling, and verifies PNG, ICO and ICNS outputs after writing.
+- **Icons:** `python scripts/make_icon.py` uses Pillow to draw the folded ribbon
+  at four times the target size, then downsamples it with LANCZOS. It writes and
+  verifies the PNG, ICO, and ICNS files in `assets/icons/`. Building the app
+  uses the checked-in icons and does not require Pillow.
 - **Packaging:** each platform script consumes only files from the repository
   plus the release binary:
   - Windows: `pwsh packaging/windows/build-installer.ps1` (Inno Setup, or a

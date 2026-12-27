@@ -1,38 +1,40 @@
 # Testing Seemd
 
-Seemd is tested at three layers: engine tests (headless, fast, exhaustive), renderer tests (painter smoke tests through egui's test harness), and real-UI automation (the actual binary rendering to PNG or injecting keystrokes). `docs/RETRO.md` records the defects these layers caught.
+The Cargo suite runs headless. It checks the Markdown engine, renderers, and app behaviour. For visual checks, run the desktop binary and compare its output with the [reference screenshots](screenshots/). See [RETRO.md](RETRO.md) for past regressions.
 
 ## 1. Running the suite
 
 ```bash
-cargo test --workspace                          # everything (159 tests, < 5 s)
-cargo test -p seemd-core                        # engine unit tests
+cargo test --workspace --locked                 # all crates and fixtures
+cargo test --workspace --locked -- --list       # current tests and counts by target
+cargo test -p seemd-core --lib                  # engine unit tests
 cargo test -p seemd-core --test fidelity        # Markdown fixtures
 cargo test -p seemd-render                      # math + Mermaid renderers
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p seemd-app                         # app logic and headless UI
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
 
 Environment: Rust 1.89+ (measured on 1.100), no external services, no GPU required for tests.
 
-## 2. Engine tests (`seemd-core`, 104 tests)
+## 2. Engine tests (`seemd-core`)
 
-### 2.1 Unit tests (83, in `src/*.rs`)
+### 2.1 Unit tests in `src/*.rs`
 
 | Module | What is covered |
 | --- | --- |
 | `document.rs` (12) | Byte-exact splice preservation (CRLF, trailing spaces, task syntax); multi-edit transactions; undo/redo round trips; new edit clears redo; atomicity on error; rejection of overlapping edits and non-character-boundary offsets (with multi-byte UTF-8); Unicode byte offsets; typing coalescing into one undo step; backspace coalescing; merge-window expiry; `changes_since` incremental replay; line helpers on CRLF. |
 | `transaction.rs` (4) | `minimal_diff` on insert/delete/identical and UTF-8 boundaries; inverse round trip; multi-edit `apply_to_string`. |
-| `markdown.rs` (16) | Headings (ATX with closing hashes, setext), Unicode columns → byte ranges, fenced code (info range, content, unclosed at EOF), lists/tasks/nested lists, tables (alignments, cells, backslash-escaped pipes, no outer pipes), YAML front matter entries with quoted colons, footnote definitions and markers, blockquote children, math blocks, thematic breaks/HTML, unique outline anchors, CRLF ranges, `all_blocks` nesting. |
+| `markdown.rs` (24) | Block types, Unicode and CRLF byte ranges, nested lists, table cells and alignment, quoted front matter, footnotes, outline anchors, and incremental parsing. |
 | `inline.rs` (5) | Inline span ranges and kinds (bold/italic/code/link/math/strike/footnote); `plain_text`; `toggle_inline_marker` wrap/unwrap/selection-includes-markers and whitespace preservation. |
-| `edit.rs` (17) | Every targeted operation: heading level changes (ATX/closing hashes/setext/paragraph), paragraph↔list↔task↔quote conversions including multi-line quoting and list marker stripping, block delete (middle, first, last with blank-line cleanup), duplicate, move up/down including separator handling at EOF, task toggling, code language/content, table cell edit, row insert (header/body/append without trailing newline)/delete, column insert/delete, alignment set/cycle, link and image insertion, toggle inline. |
+| `edit.rs` (30) | Heading and block conversions, paragraph splits, list continuation and exit, block moves, task toggles, code edits, table operations, links, images, and inline formatting. |
 | `search.rs` (9) | Case-insensitive default and case-sensitive mode, whole-word, regex captures and `$n` expansion, literal replace-all, Unicode offsets, invalid regex error, empty pattern, next/prev wrap-around, zero-width matches skipped. |
-| `files.rs` (7) | Atomic save/load with BOM, no temp leftovers, overwrite, rejection of UTF-16/binary/invalid UTF-8, external change detection (unchanged/changed/missing), recovery store round trip and prune, corrupt snapshot tolerance, `needs_recovery` against disk, stable recovery keys. |
+| `files.rs` (8) | Atomic saves, BOM preservation, invalid input, external changes, recovery snapshots, and corrupt snapshot handling. |
 | `highlight.rs` (5) | Rust keywords/strings/comments/numbers with line reconstruction, unknown language plain text, aliases and display names, empty and multi-line constructs without panic, Python. |
 | `text.rs` (3) | Line helpers with CRLF/no final newline, character-boundary rounding, EOL detection. |
 | `stats.rs` (3) | Words/chars/lines/reading time, empty document, CJK counted per character. |
 
-### 2.2 Fidelity integration tests (21, `tests/fidelity.rs` over `tests/fixtures/*.md`)
+### 2.2 Fidelity integration tests (`tests/fidelity.rs`)
 
 16 real Markdown fixtures: `gfm_tables.md`, `task_lists.md`, `nested_lists.md`, `blockquotes.md`, `code_blocks.md`, `headings.md`, `inline_formatting.md`, `footnotes.md`, `math.md`, `frontmatter.md`, `toml_frontmatter.md`, `unicode.md`, `crlf.md` (real CRLF bytes), `edge_cases.md` (no final newline), `large_document.md` (≈198 KB) and `empty.md`, documented in `tests/fixtures/README.md`.
 
@@ -49,13 +51,15 @@ For every fixture the tests assert:
 
 Two real engine bugs were found by these tests and fixed (link reference definitions not collected; nested list conversion breaking indentation). Both tests are enabled and passing (see `docs/RETRO.md`).
 
-## 3. Renderer tests (`seemd-render`, 21 tests)
+## 3. Renderer tests (`seemd-render`)
 
-- **Math (21 total with Mermaid):** parser tests for scripts/fractions, roots/delimiters/matrices, unknown commands and malformed input (`\frac{`, stray `}`, `x^^2`, unclosed `\left(`); box-model size positivity; empty input; and `egui::__run_test_ui` smoke renders for `x^2`, `\frac{a}{b}`, sums, matrices, `\left(\frac{1}{x}\right)`, `\sqrt[3]{x}`, `\text{if } x \ge 0`, integrals, `cases`, and accents, in both display and inline modes.
+- **Math:** inline and display rendering, scripts, fractions, roots, delimiters, matrices, arrays, unknown commands, malformed input, and deeply nested expressions.
 - **Mermaid:** flowchart parsing (shapes, edge styles, labels, chains, `&` groups, subgraphs, directives), cycle handling, rank directions, sequence parsing (participants, all arrow forms, notes, nested blocks, autonumber), unsupported type cards, empty input, layout bounds and fit-scaling math, plus render smoke tests.
 
-## 4. App logic tests (`seemd-app`, 32 tests)
+## 4. App tests (`seemd-app`)
 
+- `app`: switching panes, copying from read-only Preview, Focus mode cues, and screenshot demos.
+- `app_ui::automation`: scripted Tab events move focus between search options before capture.
 - `config`: round trip through disk, recent-file de-duplication and cap, corrupt config falls back to defaults.
 - `sync`: reporting queues other views, following views do not echo back, `navigate_to` queues all views, disabled sync ignores reports.
 - `commands`: demo documents are valid Markdown with the expected constructs (front matter, outline, tables, math blocks), image path relativization, table snippet helper.
@@ -80,9 +84,19 @@ target\debug\seemd.exe --screenshot out.png --theme light --demo typing --preset
 
 Demos: `default` (full feature document), `table` (two tables), `table_edit` (opens a cell with the contextual toolbar), `math` (formulas), `slash` (opens the slash menu), `select` (selects a paragraph in the inline editor to show the floating toolbar), `typing` (opens an empty paragraph and injects real text input through the input queue; the injected text includes `**Markdown**` so the editor and preview visibly render bold), `newdoc` (creates a brand-new document after loading the demo, then types injected text straight into it, the regression check that a new document accepts keystrokes without a click), `mono` (document typeface set to IBM Plex Mono), `search` (fills find/replace), `settings`, `shortcuts`, `about`, `quit` (opens the save-before-quitting modal), `focus` (distraction-free mode), `empty`, `long` (generated 60-section document), `welcome` (no document). Presets are case-insensitive. Additional flags: `--theme-family <seemd|solarized|gruvbox|nord|catppuccin|tokyo-night|github|custom:<name>>`, `--ui-scale <0.8-1.3>`, `--chrome-density <0|1|2>`.
 
-Reference captures live in `docs/screenshots/` (29 images: light and dark visual, WYSIWYG+math, split, source, table editing, slash menu, selection toolbar, find, settings, welcome, focus, about, shortcuts, quit confirmation, typing in both themes, table, new document autofocus + typing, mono typeface, interface scale 125%, and four alternate theme sets).
+The [30 reference images](screenshots/) include Welcome, About, Settings, Visual, WYSIWYG math, and typing in both modes. The other captures cover Split, Source, Focus, tables, the slash menu, selection, Find, shortcuts, quit confirmation, new document input, mono text, 125% scale, Roomy density, and four alternate theme sets.
 
-**Scripted typing:** `--type` pushes an `egui::Event::Text` at the start of frame 8, so the text is handled by the focused `egui::TextEdit` exactly like a user keystroke and flows through the visual editor's buffer → minimal diff → `Document::apply` → parse → preview pipeline. The `typing` screenshot is the regression check for the whole WYSIWYG commit path.
+At the default window size and scale, use these commands to check focus and pointer input:
+
+```powershell
+target\debug\seemd.exe --screenshot menu.png --theme light --demo welcome --click '24,21'
+target\debug\seemd.exe --screenshot keyboard.png --theme dark --demo welcome --keys 'Tab,Tab'
+target\debug\seemd.exe --screenshot preview.png --theme dark --demo default --preset wysiwyg --click '1020,380'
+```
+
+Check that the three-line **Menu** button opens its menu, two Tabs focus **+**, and clicking Preview shows **Preview active** and **Select text to copy**.
+
+`--click` accepts semicolon-separated `x,y` pairs. Clicks run before `--keys` and `--type`. The app sends one comma-separated key token every two frames. `--type` sends a single text event to the focused editor. Capture waits for pending input. Use `--frames` to wait longer, for example to see the document after the two-second Focus cue disappears.
 
 **What screenshots have caught (details in RETRO):** dock tabs stretching to full width, panels painted in the wrong order (toolbar overlapping the tab bar), white scrollbars in dark mode and near-opaque dark scrollbars in light mode, a Math card painting text below its box, matrices with overlapping delimiters, the recovery modal appearing in automation runs, a table cell edit being cleared on the next frame, inline selection collapsing to a caret, the floating toolbar covering the selected line near the top, automation runs hanging after capture, and an unquoted `--type` argument being treated as files.
 

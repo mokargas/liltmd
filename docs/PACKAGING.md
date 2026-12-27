@@ -12,6 +12,16 @@ This document describes how Seemd is packaged and installed on each platform, wh
 
 CI (`.github/workflows/ci.yml`) runs the matching script on `windows-latest`, `macos-latest` and `ubuntu-22.04` after the test job. It uploads the packages, not the staging directories.
 
+### App icons
+
+Windows uses `assets/icons/seemd.ico`, macOS uses `seemd.icns`, and Linux installs the sized `seemd-<size>.png` files. The app embeds `seemd-256.png` for the window icon, Welcome screen, and About dialog. After changing the artwork, run `python scripts/make_icon.py` before rebuilding the binary and packages.
+
+To check the existing files without rewriting them, run this command from the repository root with Pillow installed:
+
+```bash
+python -B -c "from scripts.make_icon import verify_outputs; print(*verify_outputs(), sep='\n')"
+```
+
 ## 2. Windows
 
 ### 2.1 Installer behaviour (`packaging/windows/seemd.iss`)

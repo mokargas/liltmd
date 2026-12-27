@@ -167,19 +167,80 @@ Performance work done:
 - **Height caches invalidate on a layout fingerprint** (`rich::layout_key`: parsed revision, document font size, reading width, density, typeface, column width) rather than only on the parse revision, so changing typography or resizing the pane now re-measures instead of using stale heights.
 - The Visual and Preview document-text mirrors are `Arc<String>` (no per-frame O(n) copy).
 - **The source editor caches its laid-out galley** across unchanged frames (keyed on text hash, wrap width, font size, parsed revision and theme). Idle and scrolling frames in Source/Split no longer rebuild the Markdown styling job, re-run inline parsing or re-lay-out the text; only frames where the text or layout actually changed pay for layout. `large-source` p50 dropped from 10.94 to 7.75 ms and `large-split` from 13.04 to 9.71 ms on the 160 KB benchmark; edit frames still pay the layout once per keystroke, so p90/p99 are unchanged (they are edit frames).
-- Remaining known hot spots: the Source and Split presets still lay out the whole document through one `TextEdit` on edit frames (p90 ~15 ms, p99 23–26 ms on 4,300 lines), and documents over 400 KB rely on a full background reparse (73–81 ms at 1.6 MB) before views update.
+- At that point, Source and Split still laid out the whole document on edit frames. Every edit above 400 KB triggered a full background parse.
+
+## Post-release review: editing while a parse is pending
+
+Typing in a large file briefly stripped syntax colours and collapsed wrapped lines. In `pending_parse_keeps_source_styles_and_wrapping`, an unchanged paragraph shrank from 299 to 23 px while the worker ran. A screenshot taken after the parse missed the fault, so the test checks frames before, during, and after the edit.
+
+Source now keeps the previous styles and wrap estimates for unchanged text. It shows the replacement immediately in the base style. A separate test caught a duplicated `é` when the visible range shifted across an edit. Preview and Visual use the text snapshot that matches their parsed byte ranges. Visual pauses actions such as table edits and task toggles until the document ID and revision match. The status bar waits 250 ms before showing **Parsing…**.
+
+Two changes address the cost of editing large files:
+
+- Source switches to a window of lines above 96 KiB or 1,200 lines. It no longer lays out the entire file in one `TextEdit` on every keystroke.
+- Above 400,000 bytes, the worker can reuse a cached parse for simple edits within one top-level paragraph or a plain paragraph appended after a blank line. Other edits fall back to a full parse. `incremental_edits_match_full_parse_across_fixtures` compares results with a full parse. Smaller documents still parse synchronously.
+
+The review also closed several editing gaps. Enter splits paragraphs and continues or exits lists. Table operations target the affected rows or cells, and headers and editors follow column alignment. Find highlights visible matches in Source and Preview. Settings now sizes itself to the viewport. Mermaid wraps labels and routes back edges around nodes. Math supports `\overset`, `\substack`, and basic array alignment and rules.
+
+### Windows release measurements
+
+The benchmark used to report 39 samples if it finished before the last background parse. It now waits for the final revision. All six reports from `pwsh scripts/bench.ps1 -SkipBuild` contained 40 samples.
+
+For the table, we ran `target/release/seemd.exe --bench --open <file> --preset <preset>` five times per case, reversing the order each round. We used both generated files in `scripts/bench-data/` and included Source and Split on the larger file. All 40 runs exited successfully. Each reported 85 UI frames, 40 edits, and exactly 40 added bytes. Values are the median of each run's percentile in milliseconds, with the minimum and maximum in parentheses.
+
+| Lines | Preset | UI frame p90 (ms) | Edit to accepted parse p95 (ms) |
+| ---: | --- | ---: | ---: |
+| 4,305 | WYSIWYG | 4.56 (4.47–5.92) | 3.38 (3.28–5.47) |
+| 4,305 | Source | 4.40 (4.33–4.94) | 3.93 (3.44–4.06) |
+| 4,305 | Reading | 4.20 (4.12–5.07) | 4.02 (3.80–4.85) |
+| 4,305 | Split | 4.97 (4.90–5.45) | 3.85 (3.71–4.65) |
+| 43,041 | WYSIWYG | 10.83 (10.29–12.31) | 23.71 (15.37–24.35) |
+| 43,041 | Source | 9.40 (9.17–10.08) | 10.87 (10.69–28.33) |
+| 43,041 | Reading | 4.82 (4.62–5.22) | 14.91 (14.48–15.77) |
+| 43,041 | Split | 12.67 (11.20–13.59) | 24.12 (23.19–24.86) |
+
+`--bench` appends one `x` at a time and waits for each parse. The timer includes the wait for `poll_background` to accept worker results. It does not measure keystroke-to-screen latency, bursts of typing, or large pastes. Frame time covers the app's UI callback, not GPU presentation.
+
+System CPU use averaged 10.8–15.1% per round on 16 cores with 32 logical processors. In a separate 2.41 s Split run on the larger file, the main thread used 1.72 CPU seconds and `seemd-parse` used 0.22, including startup. Most CPU work was on the main thread. The counters do not explain the variation in Source latency, so these results describe this build rather than establish a speedup over the release.
+
+## Post-release review: Preview focus and copying
+
+In a split, the editor could still receive keystrokes while the user dragged across Preview. Preview now takes focus on pointer press, before the drag starts. Source releases keyboard focus, and Visual closes its editing controls so Enter cannot run a pending slash command. Preview blocks edits without clearing the document's undo history.
+
+The toolbar now shows **Select text to copy** in place of editing controls. Keeping its height fixed prevents the text from moving under the pointer. In Focus mode, F11 shows the active document pane without a toolbar or badge.
+
+The drag tests check that egui emits `CopyText` with `café` and leaves the Markdown unchanged. They cover a formatted paragraph, a heading, a table cell, fenced code, and front matter. They do not test pasting into another application. The Source select-all test now activates Source before it requests focus. It still verifies that typing replaces the entire document for both 2 and 1,300 lines.
+
+The first Windows screenshot showed Visual active because capture defaults to frame 12 and `--click` starts at frame 30. With `--click 1020,360 --frames 55`, both the dark WYSIWYG and light Split screenshots showed the active **Preview · Read-only** tab and the copy hint.
+
+## Preview and Focus mode polish
+
+The toolbar showed the workspace preset name **WYSIWYG** even when Preview had focus. The button now reads **Layout**, and the menu still marks the active preset. Preview shows task status with static circles instead of the Visual editor's clickable checkboxes. Visual Focus mode hides block drag handles, gutter highlights and the floating selection toolbar.
+
+The outline painted its background over the entire sidebar, hiding **Outline** and **Find**. It now paints only the space below the header. Scroll sync also moved the first block from 26 points below the top to 8. It now returns to offset zero at the start of the first block and preserves progress within tall blocks.
+
+Five regression tests reproduced these issues before the fixes. The Windows workspace run passed all 251 tests. We checked dark Visual/Preview and light Source/Preview splits after clicking Preview, plus dark Writing and light Reading in Focus mode. These checks verify the controls and layout, not whether first-time users understand the distinction without guidance.
+
+The first screenshot review could not distinguish reading from writing in Focus mode. The split toolbar now names **Preview active** beside the copy hint. Entering Focus or switching document panes briefly shows the pane title and **Esc to exit Focus**. The cue does not take input or move the document.
+
+All 252 workspace tests passed on Windows, including checks for cue expiry at two seconds and a fresh timer on pane changes. Release captures confirmed that clicking back into Visual restored editing controls, Esc restored the reading workspace, and the cue disappeared without leaving a badge. A second screenshot review identified the active pane and editability in both splits and both Focus entry views. It did not establish whether first-time users discover copying in Focus or recognize the mode after the cue disappears.
+
+## Shared controls and screenshot timing
+
+Phosphor's `HAMBURGER` draws a sandwich. The **Menu** button now uses `LIST`, which draws three horizontal lines. We opened the menu in both themes and refreshed all 30 [reference screenshots](screenshots/). Welcome and About now use the same folded ribbon as the window icon.
+
+Selected controls and keyboard focus need separate cues. A selected segment or theme row keeps its tinted fill and outline when focus moves. A second ring outside the control marks focus. Tests check label contrast in the light and dark variants of every built-in theme.
+
+Two bugs made the screenshots unreliable. Scripted Tab events arrived after egui had already handled focus for the frame. Also, capture could start before the last key or click. `raw_input_hook` now delivers keys before egui processes input, and capture waits for pending input. The regression test checks that focus reaches **Aa** and then **Word** before capture. On Welcome, two Tabs put the ring on **+** without a manual frame delay.
+
+The `welcome` demo also opened a document, and stale edit state closed the `slash` demo menu during layout. The first now skips document setup. Visual clears stale state before starting the second demo.
 
 ## Remaining rough edges / follow-ups
 
-- **Incremental parsing** for documents above ~400 KB: views currently wait for the worker's full parse (~75–97 ms at 1.6 MB) before reflecting a new revision; UI stays responsive but preview/visual lag at that size. Per-block reparsing would remove the lag.
-- **Source editor on very large files:** editing a 4,000-line file costs 10–18 ms per edit frame (p99 17–19 ms, slightly over 16 ms). A visible-region-only `TextEdit` or custom paint-based source editor would fix it.
-- **Mermaid layout** is approximate: straight clipped edges rather than orthogonal routing, simple barycenter ordering, no label collision avoidance or text wrapping; unsupported diagram types show a raw-source card.
-- **Math** covers a practical LaTeX subset (no `\newcommand`, `\color`, `\overset`, `\substack`, `\hline`/`array` column specs, or full font/style families). `\mathbf`/`\mathrm` are rendered upright in the same font.
-- **Table UI:** adding rows/columns rewrites the table block (cells are re-emitted with `|` padded). Inline emphasis inside edited table cells is preserved in the raw buffer, but alignment inside table headers is limited to the fixed header face.
-- **Paragraph editing** uses one `TextEdit` per paragraph/heading; structural Enter behaviour (splitting a paragraph into two blocks, exiting a list on double Enter) is not implemented. Enter inserts a line break within the block, and new blocks are created with the slash menu, the block menu's Duplicate/Insert, the toolbar/Insert menu, or the Source view. This is the most visible WYSIWYG gap compared with Typora.
-- **Synchronized scrolling** is anchor-based on block/line starts; within a very tall block the three views can drift by the height difference of that single block.
-- **Find**: matches are highlighted in Source via the caret/selection only when navigating; Preview does not paint search highlight rectangles. Replace-all and navigation work across all views via the shared anchor.
+- Edits across blocks or line breaks still require a full parse. On large files, Preview and Visual can lag until the worker catches up.
+- Windowed Source handles committed IME text but does not display in-progress composition or support triple-click line selection.
+- Scroll anchors now track positions inside tall blocks. Different wrapping and block heights can still cause drift between panes.
+- Mermaid layout remains approximate. Unsupported diagram types show a raw-source card. The math renderer supports a subset of LaTeX, not arbitrary macros or font families.
 - **Native dialogs, IME, drag-drop, docking gestures, external-change banners and recovery prompts** need a manual pass on each OS (the checklist in `docs/TESTING.md`); they were exercised by code paths and unit tests, not by real dialogs on all three platforms in this environment.
 - **Packaging** was built and syntax-checked on Windows only; macOS/Linux bundling and CI were not executed on those operating systems here.
 - **New document autofocus** is tested through the Visual view (default preset). Opening a new document in the Source view requests focus on the Source `TextEdit` on its first frame; that path was verified by code review and request-focus logic, not by a dedicated `--type` screenshot (the automation helper always creates documents in the Visual view).
-- **Settings window height** is fixed at 660 px; on very small displays (< 700 px high) the window clamps to the screen and its inner scroll area handles overflow.

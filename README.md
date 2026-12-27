@@ -81,7 +81,7 @@ On macOS the Command key is used in place of Ctrl.
 crates/
   seemd-core/     Engine-independent document model: Rope buffer, transactions,
                   comrak block model, inline spans, highlighter, search, files,
-                  recovery. No egui dependency. 104 unit + integration tests.
+                  recovery. No egui dependency.
   seemd-render/   Native egui renderers for LaTeX math and Mermaid diagrams.
   seemd-app/      eframe/wgpu desktop shell: design system, docking, document
                   tabs, source/visual/preview views, outline, find, settings,
@@ -99,7 +99,7 @@ scripts/          Icon generator and benchmark helper scripts.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): crates, document model, edit protocol, view architecture, synchronization, persistence, recovery and threading.
 - [docs/DESIGN.md](docs/DESIGN.md): visual identity, design tokens, typography, components, interaction states and accessibility.
-- [docs/TESTING.md](docs/TESTING.md): test strategy, Markdown fixtures, automation/QA modes, manual checklists.
+- [docs/TESTING.md](docs/TESTING.md): workspace tests, Markdown fixtures, scripted keyboard and pointer input, [reference screenshots](docs/screenshots/), and manual checks.
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md): measured startup, frame times, edit-to-preview latency and memory, plus methodology and limits.
 - [docs/RETRO.md](docs/RETRO.md): stage-by-stage findings, defects found in screenshots and tests, and improvements made.
 - [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md): every direct dependency, license, rationale, evaluated-and-rejected crates, font licensing and reproducible builds.
