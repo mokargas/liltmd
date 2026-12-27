@@ -11,13 +11,13 @@
 #   cargo build --release -p liltmd-app
 #
 # Outputs:
-#   dist/linux/liltmd-0.2.0-linux-x64/            staged tree
-#   dist/liltmd-0.2.0-linux-x64.tar.gz            relocatable tarball
-#   dist/liltmd_0.2.0_amd64.deb                   Debian/Ubuntu package (when dpkg-deb is available)
-#   dist/liltmd-0.2.0-linux-x64.AppImage          only when appimagetool is on PATH
+#   dist/linux/liltmd-0.2.1-linux-x64/            staged tree
+#   dist/liltmd-0.2.1-linux-x64.tar.gz            relocatable tarball
+#   dist/liltmd_0.2.1_amd64.deb                   Debian/Ubuntu package (when dpkg-deb is available)
+#   dist/liltmd-0.2.1-linux-x64.AppImage          only when appimagetool is on PATH
 set -euo pipefail
 
-VERSION="${LILTMD_VERSION:-0.2.0}"
+VERSION="${LILTMD_VERSION:-0.2.1}"
 APP_NAME="LiltMD"
 BIN_NAME="liltmd"
 BUNDLE_ID="dev.liltmd.LiltMD"

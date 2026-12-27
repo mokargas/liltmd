@@ -115,7 +115,7 @@ pwsh packaging/windows/build-installer.ps1 -InstallInno
 
 # macOS
 cargo build --release --locked -p liltmd-app
-LILTMD_VERSION=0.2.0 bash packaging/macos/bundle.sh
+LILTMD_VERSION=0.2.1 bash packaging/macos/bundle.sh
 # optional: CODESIGN_IDENTITY="Developer ID Application: …" for a real signature
 
 # Linux

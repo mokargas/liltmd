@@ -287,6 +287,8 @@ The [release workflow](https://github.com/mokargas/liltmd/actions/runs/520525278
 
 The original autofocus check covered only Visual. A Windows run with `--demo newdoc --preset source --type "Source accepts typing without a click."` also showed the injected text on line 1 of the new Source tab without a click.
 
+After 0.2.0 shipped, the Windows licence screen still showed the old project name. Setup displays and installs the root `LICENSE` file, so we corrected the contributor name there.
+
 ## Remaining limitations and follow-ups
 
 - Edits across blocks or changes to fence structure can still require a full parse. On large files, Preview and Visual can lag until the worker catches up.

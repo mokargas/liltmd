@@ -31,9 +31,14 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" date="2026-12-27">
+      <description>
+        <p>The bundled MIT licence now credits LiltMD Contributors. The licence terms are unchanged.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-27">
       <description>
-        <p>Seemd is now LiltMD. This release speeds up editing large code blocks, improves LaTeX and Mermaid layouts and protects recovery drafts.</p>
+        <p>This release speeds up editing large code blocks, improves LaTeX and Mermaid layouts and protects recovery drafts.</p>
       </description>
     </release>
     <release version="0.1.0" date="2026-12-27">

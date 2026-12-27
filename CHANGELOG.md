@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Fixed
+
+- The Windows installer and bundled MIT licence now credit LiltMD Contributors. The licence terms and editor behaviour are unchanged.
+
 ## [0.2.0] - 2026-12-27
 
 ### Changed
