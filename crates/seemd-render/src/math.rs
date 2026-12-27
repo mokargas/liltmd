@@ -58,10 +58,39 @@ enum Node {
         kind: AccentKind,
         body: Box<Node>,
     },
+    Stack {
+        base: Box<Node>,
+        over: Option<Box<Node>>,
+        under: Option<Box<Node>>,
+    },
+    Substack(Vec<Vec<Node>>),
     Matrix {
         env: String,
         rows: Vec<Vec<Node>>,
+        aligns: Vec<ColAlign>,
+        v_rules: Vec<bool>,
+        h_rules: Vec<HRule>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleKind {
+    Solid,
+    Dashed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HRule {
+    row: usize,
+    cols: Option<(usize, usize)>,
+    kind: RuleKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,6 +437,58 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_substack(&mut self) -> Node {
+        self.skip_ws();
+        if self.depth >= MAX_DEPTH {
+            let _ = self.read_raw_braced();
+            return Node::Row(Vec::new());
+        }
+        if self.peek() != Some('{') {
+            let body = self.parse_group();
+            return Node::Substack(vec![vec![body]]);
+        }
+        self.pos += 1;
+        self.depth += 1;
+        let node = self.parse_substack_inner();
+        self.depth -= 1;
+        node
+    }
+
+    fn parse_substack_inner(&mut self) -> Node {
+        let mut lines: Vec<Vec<Node>> = Vec::new();
+        let mut line: Vec<Node> = Vec::new();
+        loop {
+            self.skip_ws();
+            let Some(c) = self.peek() else { break };
+            if c == '}' {
+                self.pos += 1;
+                break;
+            }
+            if c == '\\' {
+                let save = self.pos;
+                self.pos += 1;
+                let cmd = self.read_command();
+                if cmd == "\\" {
+                    lines.push(std::mem::take(&mut line));
+                    continue;
+                }
+                self.pos = save;
+            }
+            if c == '&' {
+                self.pos += 1;
+                line.push(Node::Space(0.5));
+                continue;
+            }
+            let atom = self.parse_atom();
+            let atom = self.parse_scripts(atom);
+            line.push(atom);
+        }
+        if !line.is_empty() || lines.is_empty() {
+            lines.push(line);
+        }
+        Node::Substack(lines)
+    }
+
     fn parse_scripts(&mut self, mut base: Node) -> Node {
         let mut sup: Option<Box<Node>> = None;
         let mut sub: Option<Box<Node>> = None;
@@ -542,61 +623,7 @@ impl<'a> Parser<'a> {
                 let _ = self.read_delimiter();
                 Node::Row(Vec::new())
             }
-            "begin" => {
-                self.skip_ws();
-                let env = self.read_raw_braced();
-                let mut rows: Vec<Vec<Node>> = Vec::new();
-                let mut row: Vec<Node> = Vec::new();
-                loop {
-                    self.skip_ws();
-                    let Some(c) = self.peek() else { break };
-                    if c == '}' {
-                        break;
-                    }
-                    if c == '\\' {
-                        let save = self.pos;
-                        self.pos += 1;
-                        let next_cmd = self.read_command();
-                        if next_cmd == "end" {
-                            self.skip_ws();
-                            let _ = self.read_raw_braced();
-                            break;
-                        } else if next_cmd == "\\" {
-                            rows.push(std::mem::take(&mut row));
-                            continue;
-                        } else {
-                            self.pos = save;
-                        }
-                    }
-                    if c == '&' {
-                        self.pos += 1;
-                        row.push(Node::Space(0.0));
-                        continue;
-                    }
-                    let atom = self.parse_atom();
-                    let atom = self.parse_scripts(atom);
-                    row.push(atom);
-                }
-                if !row.is_empty() || rows.is_empty() {
-                    rows.push(row);
-                }
-                // Split cells on the marker Space(0.0).
-                let rows = rows
-                    .into_iter()
-                    .map(|r| {
-                        let mut cells: Vec<Vec<Node>> = vec![Vec::new()];
-                        for n in r {
-                            if matches!(n, Node::Space(0.0)) {
-                                cells.push(Vec::new());
-                            } else {
-                                cells.last_mut().unwrap().push(n);
-                            }
-                        }
-                        cells.into_iter().map(Node::Row).collect()
-                    })
-                    .collect();
-                Node::Matrix { env, rows }
-            }
+            "begin" => self.parse_environment(),
             "end" => {
                 self.skip_ws();
                 let _ = self.read_raw_braced();
@@ -626,6 +653,25 @@ impl<'a> Parser<'a> {
                 };
                 Node::Text(mapped, TextKind::Upright)
             }
+            "overset" | "stackrel" => {
+                let over = self.parse_group();
+                let base = self.parse_group();
+                Node::Stack {
+                    base: Box::new(base),
+                    over: Some(Box::new(over)),
+                    under: None,
+                }
+            }
+            "underset" => {
+                let under = self.parse_group();
+                let base = self.parse_group();
+                Node::Stack {
+                    base: Box::new(base),
+                    over: None,
+                    under: Some(Box::new(under)),
+                }
+            }
+            "substack" => self.parse_substack(),
             "displaystyle" | "textstyle" | "limits" | "nolimits" => Node::Row(Vec::new()),
             "\\" => Node::Space(0.0),
             "{" => Node::Text("{".into(), TextKind::Upright),
@@ -682,6 +728,148 @@ impl<'a> Parser<'a> {
                 // Unknown command: render its name upright rather than fail.
                 Node::Text(format!("\\{other}"), TextKind::Upright)
             }
+        }
+    }
+
+    fn parse_environment(&mut self) -> Node {
+        if self.depth >= MAX_DEPTH {
+            self.skip_ws();
+            let _ = self.read_raw_braced();
+            return Node::Row(Vec::new());
+        }
+        self.depth += 1;
+        let node = self.parse_environment_inner();
+        self.depth -= 1;
+        node
+    }
+
+    fn parse_environment_inner(&mut self) -> Node {
+        self.skip_ws();
+        let env = self.read_raw_braced();
+        let is_array = env == "array";
+        let mut preamble = String::new();
+        let mut parsed_spec: Option<(Vec<ColAlign>, Vec<bool>)> = None;
+        let mut spec_unsupported = false;
+        if is_array {
+            self.skip_ws();
+            preamble = self.read_raw_braced();
+            match parse_array_spec(&preamble) {
+                Some(spec) => parsed_spec = Some(spec),
+                None => spec_unsupported = true,
+            }
+        }
+        let body_start = self.pos;
+        let mut end_start: Option<usize> = None;
+        let mut end_env = String::new();
+        let mut rows: Vec<Vec<Node>> = Vec::new();
+        let mut cells: Vec<Vec<Node>> = vec![Vec::new()];
+        let mut h_rules: Vec<HRule> = Vec::new();
+        let row_empty = |cells: &[Vec<Node>]| cells.len() == 1 && cells[0].is_empty();
+        loop {
+            self.skip_ws();
+            let Some(c) = self.peek() else { break };
+            if c == '}' {
+                break;
+            }
+            if c == '\\' {
+                let save = self.pos;
+                self.pos += 1;
+                let next_cmd = self.read_command();
+                if next_cmd == "end" {
+                    end_start = Some(save);
+                    self.skip_ws();
+                    end_env = self.read_raw_braced();
+                    break;
+                } else if next_cmd == "\\" {
+                    let done = std::mem::replace(&mut cells, vec![Vec::new()]);
+                    rows.push(done.into_iter().map(Node::Row).collect());
+                    continue;
+                } else if (next_cmd == "hline" || next_cmd == "hdashline") && row_empty(&cells) {
+                    h_rules.push(HRule {
+                        row: rows.len(),
+                        cols: None,
+                        kind: if next_cmd == "hline" {
+                            RuleKind::Solid
+                        } else {
+                            RuleKind::Dashed
+                        },
+                    });
+                    continue;
+                } else if next_cmd == "cline" && row_empty(&cells) {
+                    self.skip_ws();
+                    let arg = self.read_raw_braced();
+                    if let Some((start, end)) = parse_cline_range(&arg) {
+                        h_rules.push(HRule {
+                            row: rows.len(),
+                            cols: Some((start, end)),
+                            kind: RuleKind::Solid,
+                        });
+                        continue;
+                    }
+                    self.pos = save;
+                } else {
+                    self.pos = save;
+                }
+            }
+            if c == '&' {
+                self.pos += 1;
+                cells.push(Vec::new());
+                continue;
+            }
+            let atom = self.parse_atom();
+            let atom = self.parse_scripts(atom);
+            if let Some(last) = cells.last_mut() {
+                last.push(atom);
+            }
+        }
+        if !row_empty(&cells) || rows.is_empty() {
+            let done = std::mem::replace(&mut cells, vec![Vec::new()]);
+            rows.push(done.into_iter().map(Node::Row).collect());
+        }
+        if spec_unsupported || !is_known_env(&env) {
+            let end_pos = end_start.unwrap_or(self.pos).min(self.chars.len());
+            let start = body_start.min(end_pos);
+            let mut raw = String::from("\\begin{");
+            raw.push_str(&env);
+            raw.push('}');
+            if is_array {
+                raw.push('{');
+                raw.push_str(&preamble);
+                raw.push('}');
+            }
+            raw.extend(self.chars[start..end_pos].iter());
+            if end_start.is_some() {
+                raw.push_str("\\end{");
+                raw.push_str(if end_env.is_empty() { &env } else { &end_env });
+                raw.push('}');
+            }
+            return Node::Text(raw, TextKind::Upright);
+        }
+        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let (mut aligns, mut v_rules) = parsed_spec.unwrap_or_else(|| (Vec::new(), Vec::new()));
+        if aligns.is_empty() {
+            let default = if env == "cases" {
+                ColAlign::Left
+            } else {
+                ColAlign::Center
+            };
+            aligns = vec![default; cols];
+        } else if aligns.len() < cols {
+            aligns.resize(cols, ColAlign::Center);
+        } else {
+            aligns.truncate(cols);
+        }
+        if v_rules.len() < cols + 1 {
+            v_rules.resize(cols + 1, false);
+        } else {
+            v_rules.truncate(cols + 1);
+        }
+        Node::Matrix {
+            env,
+            rows,
+            aligns,
+            v_rules,
+            h_rules,
         }
     }
 
@@ -751,6 +939,67 @@ impl<'a> Parser<'a> {
             None => Node::Row(Vec::new()),
         }
     }
+}
+
+fn is_known_env(env: &str) -> bool {
+    matches!(
+        env,
+        "matrix"
+            | "pmatrix"
+            | "bmatrix"
+            | "Bmatrix"
+            | "vmatrix"
+            | "Vmatrix"
+            | "smallmatrix"
+            | "array"
+            | "cases"
+            | "aligned"
+            | "align"
+            | "align*"
+            | "gathered"
+            | "gather"
+            | "gather*"
+            | "split"
+            | "eqnarray"
+            | "eqnarray*"
+            | "multline"
+            | "multline*"
+    )
+}
+
+fn parse_array_spec(spec: &str) -> Option<(Vec<ColAlign>, Vec<bool>)> {
+    let mut aligns = Vec::new();
+    let mut v_rules = vec![false];
+    for ch in spec.chars() {
+        match ch {
+            'l' | 'c' | 'r' => {
+                aligns.push(match ch {
+                    'l' => ColAlign::Left,
+                    'c' => ColAlign::Center,
+                    _ => ColAlign::Right,
+                });
+                v_rules.push(false);
+            }
+            '|' => {
+                if let Some(last) = v_rules.last_mut() {
+                    *last = true;
+                }
+            }
+            c if c.is_whitespace() => {}
+            _ => return None,
+        }
+    }
+    Some((aligns, v_rules))
+}
+
+fn parse_cline_range(arg: &str) -> Option<(usize, usize)> {
+    let (a, b) = arg.trim().split_once('-')?;
+    let a: usize = a.trim().parse().ok()?;
+    let b: usize = b.trim().parse().ok()?;
+    if a == 0 || b < a {
+        return None;
+    }
+    Some((a - 1, b - 1))
 }
 
 fn parse_latex(src: &str) -> Node {
@@ -1187,7 +1436,77 @@ impl Layouter<'_> {
                     draw: Draw::Group(children),
                 }
             }
-            Node::Matrix { env, rows } => {
+            Node::Stack { base, over, under } => {
+                let b = self.layout(base, px, display);
+                let script_px = px * 0.72;
+                let s_over = over.as_ref().map(|n| self.layout(n, script_px, display));
+                let s_under = under.as_ref().map(|n| self.layout(n, script_px, display));
+                let gap = px * 0.10;
+                let mut width = b.width;
+                if let Some(s) = &s_over {
+                    width = width.max(s.width);
+                }
+                if let Some(s) = &s_under {
+                    width = width.max(s.width);
+                }
+                let mut children = vec![((width - b.width) / 2.0, b.draw)];
+                let mut ascent = b.ascent;
+                let mut descent = b.descent;
+                if let Some(s) = s_over {
+                    let dy = -b.ascent - gap - s.descent;
+                    ascent = ascent.max(-dy + s.ascent);
+                    let x = (width - s.width) / 2.0;
+                    children.push((x, shift(s.draw, 0.0, dy)));
+                }
+                if let Some(s) = s_under {
+                    let dy = b.descent + gap + s.ascent;
+                    descent = descent.max(dy + s.descent);
+                    let x = (width - s.width) / 2.0;
+                    children.push((x, shift(s.draw, 0.0, dy)));
+                }
+                LBox {
+                    width,
+                    ascent,
+                    descent,
+                    draw: Draw::Group(children),
+                }
+            }
+            Node::Substack(lines) => {
+                let line_px = px * 0.9;
+                let gap = px * 0.14;
+                let laid: Vec<LBox> = lines
+                    .iter()
+                    .map(|line| self.layout(&Node::Row(line.clone()), line_px, display))
+                    .collect();
+                let width = laid.iter().map(|l| l.width).fold(0.0f32, f32::max);
+                let total_h: f32 = laid.iter().map(|l| l.height()).sum::<f32>()
+                    + gap * laid.len().saturating_sub(1) as f32;
+                let axis = px * 0.27;
+                let ascent = (total_h / 2.0 + axis).max(0.0);
+                let descent = (total_h - ascent).max(0.0);
+                let mut children: Vec<(f32, Draw)> = Vec::new();
+                let mut y = -ascent;
+                for l in laid {
+                    let x = (width - l.width) / 2.0;
+                    let baseline = y + l.ascent;
+                    let lh = l.height();
+                    children.push((x, shift(l.draw, 0.0, baseline)));
+                    y += lh + gap;
+                }
+                LBox {
+                    width,
+                    ascent,
+                    descent,
+                    draw: Draw::Group(children),
+                }
+            }
+            Node::Matrix {
+                env,
+                rows,
+                aligns,
+                v_rules,
+                h_rules,
+            } => {
                 let cell_px = px * 0.95;
                 let laid: Vec<Vec<LBox>> = rows
                     .iter()
@@ -1210,31 +1529,146 @@ impl Layouter<'_> {
                     row_asc.push(a.max(px * 0.55));
                     row_desc.push(d.max(px * 0.2));
                 }
+                let n_rows = laid.len();
+                let rule_thickness = (px * 0.045).max(0.7);
+                let rule_band = px * 0.22;
+                let has_rule_at = |b: usize| h_rules.iter().any(|r| r.row == b);
+                let top_band = if has_rule_at(0) { rule_band } else { 0.0 };
+                let bottom_band = if has_rule_at(n_rows) { rule_band } else { 0.0 };
+                let between: Vec<f32> = (1..n_rows)
+                    .map(|b| row_gap + if has_rule_at(b) { rule_band } else { 0.0 })
+                    .collect();
                 let total_w: f32 =
                     col_w.iter().sum::<f32>() + col_gap * (cols.saturating_sub(1)) as f32;
-                let total_h: f32 = row_asc
-                    .iter()
-                    .zip(row_desc.iter())
-                    .map(|(a, d)| a + d)
-                    .sum::<f32>()
-                    + row_gap * laid.len().saturating_sub(1) as f32;
+                let total_h: f32 = top_band
+                    + bottom_band
+                    + row_asc
+                        .iter()
+                        .zip(row_desc.iter())
+                        .map(|(a, d)| a + d)
+                        .sum::<f32>()
+                    + between.iter().sum::<f32>();
                 let axis = px * 0.27;
                 let total_ascent = total_h / 2.0 + axis;
                 let total_descent = total_h / 2.0 - axis;
-                let mut children: Vec<(f32, Draw)> = Vec::new();
-                let mut y = -total_ascent;
-                for (ri, r) in laid.into_iter().enumerate() {
-                    let row_h = row_asc[ri] + row_desc[ri];
-                    let baseline = y + row_asc[ri];
-                    let mut x = 0.0;
-                    for (ci, c) in r.into_iter().enumerate() {
-                        let cell_x = x + (col_w[ci] - c.width) / 2.0;
-                        children.push((cell_x, shift(c.draw, 0.0, baseline)));
-                        x += col_w[ci] + col_gap;
-                    }
-                    y += row_h + row_gap;
+                let mut col_x = vec![0.0f32; cols];
+                let mut x_cursor = 0.0f32;
+                for ci in 0..cols {
+                    col_x[ci] = x_cursor;
+                    x_cursor += col_w[ci] + col_gap;
                 }
-                // Delimiters
+                let mut content: Vec<(f32, Draw)> = Vec::new();
+                let mut row_top = -total_ascent + top_band;
+                let mut row_tops = Vec::with_capacity(n_rows);
+                let mut row_bottoms = Vec::with_capacity(n_rows);
+                for (ri, r) in laid.into_iter().enumerate() {
+                    row_tops.push(row_top);
+                    let baseline = row_top + row_asc[ri];
+                    for (ci, c) in r.into_iter().enumerate() {
+                        let cw = col_w[ci];
+                        let align = aligns.get(ci).copied().unwrap_or(ColAlign::Center);
+                        let offset = match align {
+                            ColAlign::Left => 0.0,
+                            ColAlign::Center => (cw - c.width) / 2.0,
+                            ColAlign::Right => cw - c.width,
+                        };
+                        content.push((col_x[ci] + offset, shift(c.draw, 0.0, baseline)));
+                    }
+                    row_top += row_asc[ri] + row_desc[ri];
+                    row_bottoms.push(row_top);
+                    if ri + 1 < n_rows {
+                        row_top += between[ri];
+                    }
+                }
+                for rule in h_rules {
+                    let y = if rule.row == 0 {
+                        row_tops
+                            .first()
+                            .map(|t| *t - top_band / 2.0)
+                            .unwrap_or(-total_ascent)
+                    } else if rule.row >= n_rows {
+                        row_bottoms
+                            .last()
+                            .map(|b| *b + bottom_band / 2.0)
+                            .unwrap_or(total_descent)
+                    } else {
+                        (row_bottoms[rule.row - 1] + row_tops[rule.row]) / 2.0
+                    };
+                    let (x0, x1) = match rule.cols {
+                        Some((a, b)) if cols > 0 => {
+                            let a = a.min(cols - 1);
+                            let b = b.min(cols - 1);
+                            if a > b {
+                                (0.0, total_w)
+                            } else {
+                                (col_x[a], col_x[b] + col_w[b])
+                            }
+                        }
+                        _ => (0.0, total_w),
+                    };
+                    if x1 > x0 + 0.01 {
+                        match rule.kind {
+                            RuleKind::Solid => content.push((
+                                0.0,
+                                Draw::Line {
+                                    a: Pos2::new(x0, y),
+                                    b: Pos2::new(x1, y),
+                                    width: rule_thickness,
+                                },
+                            )),
+                            RuleKind::Dashed => content.push((
+                                0.0,
+                                dashed_hline(
+                                    x0,
+                                    x1,
+                                    y,
+                                    rule_thickness,
+                                    (px * 0.22).max(0.8),
+                                    (px * 0.16).max(0.6),
+                                ),
+                            )),
+                        }
+                    }
+                }
+                let v_top = row_tops
+                    .first()
+                    .map(|t| {
+                        if top_band > 0.0 {
+                            *t - top_band / 2.0
+                        } else {
+                            *t
+                        }
+                    })
+                    .unwrap_or(-total_ascent);
+                let v_bottom = row_bottoms
+                    .last()
+                    .map(|b| {
+                        if bottom_band > 0.0 {
+                            *b + bottom_band / 2.0
+                        } else {
+                            *b
+                        }
+                    })
+                    .unwrap_or(total_descent);
+                for (b, has_rule) in v_rules.iter().take(cols + 1).enumerate() {
+                    if *has_rule {
+                        let x = if b == 0 {
+                            0.0
+                        } else if b >= cols {
+                            total_w
+                        } else {
+                            col_x[b] - col_gap / 2.0
+                        };
+                        content.push((
+                            0.0,
+                            Draw::Line {
+                                a: Pos2::new(x, v_top),
+                                b: Pos2::new(x, v_bottom),
+                                width: rule_thickness,
+                            },
+                        ));
+                    }
+                }
                 let pad = px * 0.18;
                 let dw = px * 0.4;
                 let (left, right) = match env.as_str() {
@@ -1248,28 +1682,28 @@ impl Layouter<'_> {
                 };
                 let top = -total_ascent;
                 let bottom = total_descent;
-                let mut x0 = 0.0;
-                let mut total = total_w;
+                let content_x = if left.is_empty() { 0.0 } else { dw + pad };
+                let mut children: Vec<(f32, Draw)> = Vec::new();
                 if !left.is_empty() {
                     if let Some(d) = self.delimiter(left, dw, top, bottom, px) {
                         children.push((0.0, d));
                     }
-                    x0 = dw + pad;
-                    total += dw + pad;
                 }
+                for (x, d) in content {
+                    children.push((x + content_x, d));
+                }
+                let mut total = content_x + total_w;
                 if !right.is_empty() {
                     if let Some(d) = self.delimiter(right, dw, top, bottom, px) {
-                        children.push((x0 + total_w + pad, d));
+                        children.push((content_x + total_w + pad, d));
                     }
                     total += dw + pad;
                 }
-                let shifted: Vec<(f32, Draw)> =
-                    children.into_iter().map(|(x, d)| (x + x0, d)).collect();
                 LBox {
                     width: total,
                     ascent: total_ascent + px * 0.05,
                     descent: total_descent + px * 0.05,
-                    draw: Draw::Group(shifted),
+                    draw: Draw::Group(children),
                 }
             }
         }
@@ -1424,6 +1858,28 @@ fn shift(draw: Draw, dx: f32, dy: f32) -> Draw {
             width,
         },
     }
+}
+
+fn dashed_hline(x0: f32, x1: f32, y: f32, width: f32, dash: f32, gap: f32) -> Draw {
+    let dash = dash.max(0.5);
+    let gap = gap.max(0.5);
+    let mut children = Vec::new();
+    let mut x = x0;
+    while x < x1 - 0.01 {
+        let end = (x + dash).min(x1);
+        if end - x > 0.05 {
+            children.push((
+                0.0,
+                Draw::Line {
+                    a: Pos2::new(x, y),
+                    b: Pos2::new(end, y),
+                    width,
+                },
+            ));
+        }
+        x = end + gap;
+    }
+    Draw::Group(children)
 }
 
 fn paint(painter: &egui::Painter, draw: &Draw, origin: Pos2, color: Color32, stroke_scale: f32) {
@@ -1641,58 +2097,253 @@ fn scale_draw(draw: &Draw, s: f32) -> Draw {
 mod tests {
     use super::*;
 
-    fn render(src: &str, display: bool) -> bool {
-        let mut ok = false;
-        egui::__run_test_ui(|ui| {
-            let r = show_math(ui, src, display, &MathStyle::default());
-            ok = r.rect.width() > 0.0 || src.trim().is_empty();
-        });
-        ok
-    }
-
-    #[test]
-    fn parses_scripts_and_fractions() {
-        let n = parse_latex("x_i^2 + \\frac{a}{b}");
-        let Node::Row(nodes) = n else { panic!() };
-        assert!(nodes.iter().any(|n| matches!(n, Node::Scripts { .. })));
-        assert!(nodes.iter().any(|n| matches!(n, Node::Frac(..))));
-    }
-
-    #[test]
-    fn parses_roots_delimiters_and_matrices() {
-        let n = parse_latex("\\sqrt[3]{x} + \\left(\\frac{1}{x}\\right)");
-        let Node::Row(nodes) = n else { panic!() };
-        assert!(nodes
-            .iter()
-            .any(|n| matches!(n, Node::Sqrt { index: Some(_), .. })));
-        assert!(nodes.iter().any(|n| matches!(n, Node::Delim { .. })));
-        let m = parse_latex("\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}");
-        let Node::Row(nodes) = m else { panic!() };
-        match &nodes[0] {
-            Node::Matrix { env, rows } => {
-                assert_eq!(env, "pmatrix");
-                assert_eq!(rows.len(), 2);
-                assert_eq!(rows[0].len(), 2);
+    fn collect_math_shapes(shape: &Shape, texts: &mut Vec<(Pos2, String)>, lines: &mut usize) {
+        match shape {
+            Shape::Vec(children) => {
+                for child in children {
+                    collect_math_shapes(child, texts, lines);
+                }
             }
-            other => panic!("expected matrix, got {other:?}"),
+            Shape::Text(text) => texts.push((text.pos, text.galley.text().to_string())),
+            Shape::LineSegment { .. } => *lines += 1,
+            _ => {}
+        }
+    }
+
+    fn rendered_math(src: &str, display: bool) -> (f32, Vec<(Pos2, String)>, usize) {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let mut height = 0.0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            height = show_math_in(ui, src, 500.0, display, &MathStyle::default());
+        });
+        let mut texts = Vec::new();
+        let mut lines = 0;
+        for clipped in &out.shapes {
+            collect_math_shapes(&clipped.shape, &mut texts, &mut lines);
+        }
+        out.textures_delta.clear();
+        (height, texts, lines)
+    }
+
+    fn measured_math(src: &str, display: bool) -> Vec2 {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let mut size = Vec2::ZERO;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            size = math_size_for(ui.ctx(), &MathStyle::default(), src, display);
+        });
+        out.textures_delta.clear();
+        size
+    }
+
+    fn has_text(texts: &[(Pos2, String)], needle: &str) -> bool {
+        texts.iter().any(|(_, text)| text == needle)
+    }
+
+    fn joined_texts(texts: &[(Pos2, String)]) -> String {
+        texts
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn text_pos(texts: &[(Pos2, String)], needle: &str) -> Pos2 {
+        texts
+            .iter()
+            .find(|(_, text)| text == needle)
+            .unwrap_or_else(|| panic!("missing rendered text {needle:?} in {texts:?}"))
+            .0
+    }
+
+    #[test]
+    fn renders_scripts_and_fractions() {
+        let plain = measured_math("x", true);
+        let frac = measured_math("\\frac{a}{b}", true);
+        assert!(
+            frac.y > plain.y,
+            "fraction should be taller than plain text"
+        );
+        let scripted = measured_math("x_i^2", true);
+        assert!(scripted.x > plain.x, "scripts should widen the base");
+
+        let (_, texts, lines) = rendered_math("x_i^2 + \\frac{a}{b}", true);
+        for label in ["x", "2", "i", "a", "b"] {
+            assert!(has_text(&texts, label), "missing rendered text {label:?}");
+        }
+        assert!(lines >= 1, "fraction rule was not painted");
+        let base = text_pos(&texts, "x");
+        assert!(text_pos(&texts, "2").y < base.y, "superscript not raised");
+        assert!(text_pos(&texts, "i").y > base.y, "subscript not lowered");
+    }
+
+    #[test]
+    fn renders_roots_delimiters_and_matrices() {
+        let plain = measured_math("x", true);
+        let root = measured_math("\\sqrt{x}", true);
+        assert!(
+            root.x > plain.x && root.y > plain.y,
+            "root should add extent"
+        );
+        let indexed = measured_math("\\sqrt[3]{x}", true);
+        assert!(indexed.x > root.x, "root index should add width");
+
+        let (_, texts, lines) = rendered_math("\\sqrt[3]{x} + \\left(\\frac{1}{x}\\right)", true);
+        for label in ["3", "x", "1"] {
+            assert!(has_text(&texts, label), "missing rendered text {label:?}");
+        }
+        assert!(lines >= 1, "delimited fraction rule was not painted");
+
+        let (_, matrix, _) = rendered_math("\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}", true);
+        for label in ["1", "2", "3", "4"] {
+            assert!(has_text(&matrix, label), "missing matrix cell {label:?}");
+        }
+        let p1 = text_pos(&matrix, "1");
+        let p2 = text_pos(&matrix, "2");
+        let p3 = text_pos(&matrix, "3");
+        let p4 = text_pos(&matrix, "4");
+        assert!((p1.x - p3.x).abs() < 0.5, "column cells not aligned");
+        assert!((p2.x - p4.x).abs() < 0.5, "column cells not aligned");
+        assert!(p2.x > p1.x + 1.0, "matrix columns collapsed");
+        assert!((p1.y - p2.y).abs() < 0.5, "row cells not aligned");
+        assert!(p3.y > p1.y + 1.0, "matrix rows collapsed");
+    }
+
+    #[test]
+    fn array_spec_alignment_and_rules_are_painted() {
+        let left = rendered_math(
+            "\\begin{array}{l} \\text{long} \\\\ \\text{x} \\end{array}",
+            true,
+        )
+        .1;
+        let right = rendered_math(
+            "\\begin{array}{r} \\text{long} \\\\ \\text{x} \\end{array}",
+            true,
+        )
+        .1;
+        let left_long = text_pos(&left, "long");
+        let left_short = text_pos(&left, "x");
+        let right_long = text_pos(&right, "long");
+        let right_short = text_pos(&right, "x");
+        assert!(
+            (left_short.x - left_long.x).abs() < 0.01,
+            "left-aligned column did not align"
+        );
+        assert!(
+            right_short.x > right_long.x + 0.5,
+            "right-aligned column did not push short cell right"
+        );
+
+        let (_, texts, lines) = rendered_math(
+            "\\begin{array}{|l|c|r|} a & bb & ccc \\\\ d & e & f \\end{array}",
+            true,
+        );
+        for label in ["a", "b", "c", "d", "e", "f"] {
+            assert!(has_text(&texts, label), "missing array cell {label:?}");
+        }
+        let count = |label: &str| texts.iter().filter(|(_, text)| text == label).count();
+        assert_eq!(count("b"), 2, "second column cells missing");
+        assert_eq!(count("c"), 3, "third column cells missing");
+        assert!(lines >= 4, "vertical array rules were not painted");
+    }
+
+    #[test]
+    fn matrix_rules_are_painted_and_unsupported_input_is_preserved() {
+        let plain = rendered_math("\\begin{array}{l} a \\\\ b \\end{array}", true);
+        assert_eq!(plain.2, 0, "plain array should not paint rules");
+
+        let ruled = rendered_math(
+            "\\begin{array}{|l|}\\hline a \\\\ \\hline b \\\\ \\hline \\end{array}",
+            true,
+        );
+        assert!(ruled.2 >= 5, "expected vertical and horizontal rules");
+        assert!(ruled.0 > plain.0, "rules should increase the array height");
+
+        let dashed = rendered_math("\\begin{matrix} a \\\\ \\hdashline b \\end{matrix}", true);
+        assert!(
+            dashed.2 >= 2,
+            "dashed horizontal rule should paint multiple segments"
+        );
+
+        let cline = rendered_math("\\begin{matrix} \\cline{2-3} a \\end{matrix}", true);
+        assert!(cline.2 >= 1, "cline rule was not painted");
+        assert!(has_text(&cline.1, "a"));
+
+        let unknown = rendered_math("\\begin{foo} x + y \\end{foo}", true);
+        let unknown_text = joined_texts(&unknown.1);
+        assert!(
+            unknown_text.contains("\\begin{foo}")
+                && unknown_text.contains("x + y")
+                && unknown_text.contains("\\end{foo}"),
+            "unsupported environment should render raw source, got {unknown_text:?}"
+        );
+
+        let bad_spec = rendered_math("\\begin{array}{p{2cm}} a & b \\end{array}", true);
+        let bad_text = joined_texts(&bad_spec.1);
+        assert!(
+            bad_text.contains("p{2cm}") && bad_text.contains("a & b"),
+            "unsupported array spec should render raw source, got {bad_text:?}"
+        );
+    }
+
+    #[test]
+    fn renders_overset_and_underset() {
+        let (_, texts, _) = rendered_math("\\overset{a}{=} + \\underset{b}{x}", true);
+        let a = text_pos(&texts, "a");
+        let eq = text_pos(&texts, "=");
+        let b = text_pos(&texts, "b");
+        let x = text_pos(&texts, "x");
+        assert!(a.y < eq.y, "overset should sit above base");
+        assert!(b.y > x.y, "underset should sit below base");
+        assert!(measured_math("\\overset{a}{=}", true).y > measured_math("=", true).y);
+
+        let (_, stackrel, _) = rendered_math("\\stackrel{def}{=}", true);
+        let eq = text_pos(&stackrel, "=");
+        for part in ["d", "e", "f"] {
+            assert!(has_text(&stackrel, part), "missing stackrel text {part:?}");
+            assert!(text_pos(&stackrel, part).y < eq.y, "stackrel not raised");
         }
     }
 
     #[test]
-    fn unknown_commands_and_malformed_input_do_not_panic() {
-        let n = parse_latex("\\foo{x} + \\frac{");
-        let Node::Row(nodes) = n else { panic!() };
-        assert!(nodes
-            .iter()
-            .any(|n| matches!(n, Node::Text(t, _) if t.contains("foo"))));
-        assert!(render("\\frac{", true));
-        assert!(render("}", false));
-        assert!(render("x^^2", true));
-        assert!(render("\\left( x", true));
+    fn renders_substack_in_scripts() {
+        let (_, texts, _) = rendered_math("\\substack{i=1 \\\\ j=2}", true);
+        let joined = joined_texts(&texts);
+        for part in ["i", "1", "=", "j", "2"] {
+            assert!(joined.contains(part), "missing substack text {part:?}");
+        }
+        let one = measured_math("a", false);
+        let two = measured_math("\\substack{a \\\\ b}", false);
+        assert!(two.y > one.y, "substack should stack lines");
+        assert!(two.x > 0.0);
+
+        let (_, complex, _) = rendered_math("\\sum_{\\substack{i=1 \\\\ j=2}} a_{ij}", true);
+        let complex_text = joined_texts(&complex);
+        for part in ["1", "2", "a"] {
+            assert!(
+                complex_text.contains(part),
+                "missing nested substack text {part:?}"
+            );
+        }
     }
 
     #[test]
-    fn renders_common_constructs_without_panicking() {
+    fn unknown_commands_and_malformed_input_render_safely() {
+        let (_, texts, _) = rendered_math("\\foo{x} + \\frac{", true);
+        let joined = joined_texts(&texts);
+        assert!(joined.contains("foo"), "unknown command should render raw");
+        for src in ["\\frac{", "}", "x^^2", "\\left( x"] {
+            let (height, _, _) = rendered_math(src, true);
+            assert!(
+                height.is_finite() && height > 0.0,
+                "malformed input {src:?} did not allocate a finite height"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_common_constructs_with_visible_output() {
         for src in [
             "x^2",
             "\\frac{a}{b}",
@@ -1705,19 +2356,21 @@ mod tests {
             "\\begin{cases} x & \\text{if } x \\ge 0 \\\\ -x & \\text{otherwise} \\end{cases}",
             "\\hat{x} + \\vec{v} + \\bar{y} + \\tilde{z}",
         ] {
-            assert!(render(src, true), "display render failed for {src}");
-            assert!(render(src, false), "inline render failed for {src}");
+            let display = measured_math(src, true);
+            let inline = measured_math(src, false);
+            for size in [display, inline] {
+                assert!(
+                    size.x.is_finite() && size.x > 0.0 && size.y.is_finite() && size.y > 0.0,
+                    "measure failed for {src}: {size:?}"
+                );
+            }
+            let (height, texts, _) = rendered_math(src, true);
+            assert!(
+                height.is_finite() && height > 0.0,
+                "render failed for {src}"
+            );
+            assert!(!texts.is_empty(), "no text painted for {src}");
         }
-    }
-
-    #[test]
-    fn size_is_positive_for_math() {
-        egui::__run_test_ui(|ui| {
-            let s = math_size(ui, "\\frac{a}{b}", true, &MathStyle::default());
-            assert!(s.x > 0.0 && s.y > 0.0);
-            let s2 = math_size(ui, "x", false, &MathStyle::default());
-            assert!(s2.x > 0.0 && s2.y > 0.0);
-        });
     }
 
     #[test]
@@ -1793,15 +2446,28 @@ mod tests {
             for src in corpus.iter().take(120) {
                 let r = show_math(ui, src, true, &style);
                 assert!(r.rect.width().is_finite() && r.rect.height().is_finite());
+                assert!(r.rect.height() > 0.0);
                 let r = show_math(ui, src, false, &style);
                 assert!(r.rect.width().is_finite() && r.rect.height().is_finite());
+                assert!(r.rect.height() > 0.0);
             }
         });
     }
 
     #[test]
-    fn empty_input_is_safe() {
-        assert!(render("", true));
-        assert!(render("   ", false));
+    fn empty_input_preserves_line_height() {
+        let style = MathStyle::default();
+        let mut response_rect = Rect::NOTHING;
+        let mut laid_out_height = 0.0;
+        let mut measured = Vec2::ZERO;
+        egui::__run_test_ui(|ui| {
+            response_rect = show_math(ui, "", true, &style).rect;
+            laid_out_height = show_math_in(ui, "   ", 200.0, false, &style);
+            measured = math_size_for(ui.ctx(), &style, "", false);
+        });
+        assert_eq!(response_rect.width(), 0.0);
+        assert_eq!(response_rect.height(), style.font_px);
+        assert_eq!(laid_out_height, style.font_px);
+        assert_eq!(measured, Vec2::new(0.0, style.font_px));
     }
 }
