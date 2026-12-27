@@ -12,10 +12,6 @@ No Electron, no Tauri, no WebView, no browser engine.
 
 [Download the latest release](https://github.com/mokargas/liltmd/releases/latest) | [Changelog](CHANGELOG.md)
 
-**Upgrading from Seemd 0.1.0?** Save your work and close Seemd before opening LiltMD. LiltMD reuses the old settings, themes and recovery drafts in place unless a `liltmd` profile already exists. Set `LILTMD_DATA_DIR` to use a separate folder.
-
-On Windows, the apps install separately. Uninstall Seemd first if you want the LiltMD installer to associate Markdown files. If Seemd still has a file association backup, the installer skips that option. You can choose LiltMD under **Settings > Apps > Default apps** instead.
-
 <p align="center">
   <img src="docs/screenshots/light-visual.png" alt="LiltMD light theme: visual editor with outline sidebar" width="49%">
   <img src="docs/screenshots/dark-visual.png" alt="LiltMD dark theme: visual editor" width="49%">
