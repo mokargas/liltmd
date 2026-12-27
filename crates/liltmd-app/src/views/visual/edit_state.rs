@@ -59,8 +59,7 @@ pub struct SlashState {
 #[derive(Clone)]
 pub struct DragState {
     pub from: usize,
-    pub active: bool,
-    pub started_at: Pos2,
+    pub base_rev: u64,
 }
 
 #[derive(Clone)]

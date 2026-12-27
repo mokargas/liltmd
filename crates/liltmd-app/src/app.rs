@@ -46,14 +46,44 @@ pub struct Toast {
     pub id: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AfterSave {
+    Stay,
+    Close,
+    Quit,
+}
+
 pub enum Modal {
-    ConfirmCloseDoc { index: usize },
+    ConfirmCloseDoc {
+        index: usize,
+    },
     ConfirmQuit,
-    SavePreset { name: String },
-    DeletePreset { name: String },
-    RenamePreset { from: String, to: String },
-    UnsavedOpen { path: PathBuf },
+    SavePreset {
+        name: String,
+    },
+    DeletePreset {
+        name: String,
+    },
+    RenamePreset {
+        from: String,
+        to: String,
+    },
+    ReplacePreset {
+        from: Option<String>,
+        name: String,
+    },
+    DiscardRecovery {
+        key: Option<String>,
+    },
+    SaveFailed {
+        doc_id: u64,
+        path: PathBuf,
+        error: String,
+        after: AfterSave,
+    },
+    UnsavedOpen {
+        path: PathBuf,
+    },
 }
 
 /// Find & replace state shared by the sidebar and dock pane.
@@ -189,6 +219,8 @@ pub struct LiltMdApp {
     pub shortcuts_open: bool,
     pub search: SearchUiState,
     pub modal: Option<Modal>,
+    pub modal_id: Option<Id>,
+    pub focus_before_modal: Option<Id>,
     pub recovery_prompts: Vec<RecoverySnapshot>,
     pub toasts: VecDeque<Toast>,
     pub next_toast_id: u64,
@@ -284,6 +316,8 @@ impl LiltMdApp {
             shortcuts_open: false,
             search: SearchUiState::default(),
             modal: None,
+            modal_id: None,
+            focus_before_modal: None,
             recovery_prompts: Vec::new(),
             toasts: VecDeque::new(),
             next_toast_id: 1,
@@ -493,8 +527,21 @@ impl LiltMdApp {
         self.docs.get_mut(self.active)
     }
 
+    // Only Restore may claim a previous session's snapshot. A clean tab can
+    // otherwise delete a deferred draft on close, even without an edit.
+    fn protect_existing_draft(store: &files::RecoveryStore, doc: &mut OpenDoc) {
+        if store
+            .dir()
+            .join(format!("{}.json", doc.recovery_key))
+            .exists()
+        {
+            doc.recovery_key = format!("draft-{}-{}", now_ms(), doc.doc.id);
+        }
+    }
+
     pub fn new_document(&mut self) {
-        let doc = OpenDoc::new_untitled("");
+        let mut doc = OpenDoc::new_untitled("");
+        Self::protect_existing_draft(&self.recovery, &mut doc);
         self.docs.push(doc);
         self.active = self.docs.len() - 1;
         self.sync.reset(0);
@@ -530,7 +577,8 @@ impl LiltMdApp {
             return Ok(());
         }
         let loaded = files::load_file(&path).map_err(|e| e.to_string())?;
-        let open = OpenDoc::from_loaded(&path, loaded);
+        let mut open = OpenDoc::from_loaded(&path, loaded);
+        Self::protect_existing_draft(&self.recovery, &mut open);
         self.docs.push(open);
         self.active = self.docs.len() - 1;
         self.sync.reset(0);
@@ -567,19 +615,28 @@ impl LiltMdApp {
     }
 
     pub fn save_active(&mut self) {
-        let Some(doc) = self.docs.get(self.active) else {
-            return;
-        };
-        match doc.doc.path.clone() {
-            Some(path) => self.save_active_to(&path),
-            None => self.save_active_as_dialog(),
+        if let Some(path) = self.save_path(self.active) {
+            self.save_document(self.active, &path, AfterSave::Stay);
         }
     }
 
     pub fn save_active_as_dialog(&mut self) {
-        let Some(doc) = self.docs.get(self.active) else {
-            return;
-        };
+        if let Some(path) = self.choose_save_path(self.active) {
+            self.save_document(self.active, &path, AfterSave::Stay);
+        }
+    }
+
+    pub(crate) fn save_path(&self, index: usize) -> Option<PathBuf> {
+        self.docs
+            .get(index)?
+            .doc
+            .path
+            .clone()
+            .or_else(|| self.choose_save_path(index))
+    }
+
+    pub(crate) fn choose_save_path(&self, index: usize) -> Option<PathBuf> {
+        let doc = self.docs.get(index)?;
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Markdown", &["md", "markdown", "mdown", "mkd"])
             .set_file_name(if doc.doc.path.is_some() {
@@ -590,37 +647,37 @@ impl LiltMdApp {
         if let Some(dir) = &self.cfg.last_dir {
             dialog = dialog.set_directory(dir);
         }
-        if let Some(path) = dialog.save_file() {
-            self.save_active_to(&path);
-        }
+        dialog.save_file()
     }
 
-    pub fn save_active_to(&mut self, path: &Path) {
-        if self.active >= self.docs.len() {
-            return;
+    pub(crate) fn save_document(&mut self, index: usize, path: &Path, after: AfterSave) -> bool {
+        let doc = &mut self.docs[index];
+        self.snapshots.cancel(&doc.recovery_key);
+        if let Err(err) = doc.save_to(path, &self.recovery) {
+            // Requeue any pending recovery write cancelled before the save.
+            doc.last_snapshot_rev = u64::MAX;
+            self.modal = Some(Modal::SaveFailed {
+                doc_id: doc.doc.id,
+                path: path.to_owned(),
+                error: err.to_string(),
+                after,
+            });
+            return false;
         }
-        let old_key = self.docs[self.active].recovery_key.clone();
-        self.snapshots.cancel(&old_key);
-        let result = self.docs[self.active].save_to(path, &self.recovery);
-        match result {
-            Ok(()) => {
-                let doc = &mut self.docs[self.active];
-                let new_key = liltmd_core::files::recovery_key(Some(path), doc.doc.id);
-                if new_key != old_key {
-                    let _ = self.recovery.remove_snapshot(&old_key);
-                    doc.recovery_key = new_key;
-                }
-                doc.last_snapshot_rev = doc.doc.revision();
+        doc.recovery_key = liltmd_core::files::recovery_key(Some(path), doc.doc.id);
+        Self::protect_existing_draft(&self.recovery, doc);
+        self.cfg.touch_recent(path);
+        self.cfg.set_dir(path);
+        self.cfg_dirty = true;
+        match after {
+            AfterSave::Stay => {
                 let title = doc.title.clone();
-                self.cfg.touch_recent(path);
-                self.cfg.set_dir(path);
-                self.cfg_dirty = true;
                 self.toast(ToastKind::Success, format!("Saved {title}"));
             }
-            Err(err) => {
-                self.toast(ToastKind::Error, format!("Save failed: {err}"));
-            }
+            AfterSave::Close => self.remove_doc(index),
+            AfterSave::Quit => {}
         }
+        true
     }
 
     pub fn request_close_doc(&mut self, index: usize) {
@@ -1085,6 +1142,26 @@ impl LiltMdApp {
         let cmd_shift = Modifiers::COMMAND.plus(Modifiers::SHIFT);
         let cmd_alt = Modifiers::COMMAND.plus(Modifiers::ALT);
 
+        if modal_open {
+            if shortcut(ctx, Modifiers::NONE, Key::Escape) {
+                self.cancel_modal();
+            }
+            return;
+        }
+        if (self.settings_open || self.about_open || self.shortcuts_open)
+            && !egui::Popup::is_any_open(ctx)
+            && shortcut(ctx, Modifiers::NONE, Key::Escape)
+        {
+            if self.about_open {
+                self.about_open = false;
+            } else if self.shortcuts_open {
+                self.shortcuts_open = false;
+            } else {
+                self.settings_open = false;
+            }
+            return;
+        }
+
         // Always-available window shortcuts.
         if shortcut(ctx, cmd, Key::Comma) {
             self.settings_open = !self.settings_open;
@@ -1097,12 +1174,6 @@ impl LiltMdApp {
         }
         if shortcut(ctx, Modifiers::NONE, Key::F1) {
             self.shortcuts_open = true;
-        }
-        if modal_open {
-            if shortcut(ctx, Modifiers::NONE, Key::Escape) {
-                self.modal = None;
-            }
-            return;
         }
 
         // Dock clicks arrive on release. Route a selection drag before either
@@ -1262,34 +1333,23 @@ impl LiltMdApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    pub fn save_all(&mut self) {
-        let indices: Vec<usize> = self
-            .docs
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.is_dirty())
-            .map(|(i, _)| i)
-            .collect();
-        for idx in indices {
-            if self.docs[idx].doc.path.is_some() {
-                let path = self.docs[idx].doc.path.clone().unwrap();
-                let old_key = self.docs[idx].recovery_key.clone();
-                if let Ok(()) = self.docs[idx].save_to(&path, &self.recovery) {
-                    let new_key =
-                        liltmd_core::files::recovery_key(Some(&path), self.docs[idx].doc.id);
-                    if new_key != old_key {
-                        let _ = self.recovery.remove_snapshot(&old_key);
-                        self.docs[idx].recovery_key = new_key;
-                    }
-                    self.cfg.touch_recent(&path);
-                }
-            } else {
-                // Untitled documents need a path: switch to them and prompt.
-                self.switch_doc(idx);
-                self.save_active_as_dialog();
+    pub(crate) fn save_all_and_quit(&mut self, ctx: &egui::Context) {
+        for index in 0..self.docs.len() {
+            if !self.docs[index].is_dirty() {
+                continue;
+            }
+            if self.docs[index].doc.path.is_none() {
+                self.switch_doc(index);
+            }
+            let Some(path) = self.save_path(index) else {
+                self.modal = Some(Modal::ConfirmQuit);
+                return;
+            };
+            if !self.save_document(index, &path, AfterSave::Quit) {
+                return;
             }
         }
-        self.cfg_dirty = true;
+        self.quit_now(ctx);
     }
 
     // ------------------------------------------------------------------
@@ -1632,6 +1692,9 @@ pub fn shortcut(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> bool {
     let sc = KeyboardShortcut::new(modifiers, key);
     ctx.input_mut(|i| i.consume_shortcut(&sc))
 }
+
+#[cfg(test)]
+mod editor_interactions;
 
 #[cfg(test)]
 pub(crate) fn screenshot_app(ctx: &egui::Context, dir: &Path) -> LiltMdApp {

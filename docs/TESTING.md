@@ -1,4 +1,4 @@
-# Testing Seemd
+# Testing LiltMD
 
 The Cargo suite runs headless. It checks the Markdown engine, renderers, and app behaviour. For visual checks, run the desktop binary and compare its output with the [reference screenshots](screenshots/). See [RETRO.md](RETRO.md) for past regressions.
 
@@ -7,17 +7,17 @@ The Cargo suite runs headless. It checks the Markdown engine, renderers, and app
 ```bash
 cargo test --workspace --locked                 # all crates and fixtures
 cargo test --workspace --locked -- --list       # current tests and counts by target
-cargo test -p seemd-core --lib                  # engine unit tests
-cargo test -p seemd-core --test fidelity        # Markdown fixtures
-cargo test -p seemd-render                      # math + Mermaid renderers
-cargo test -p seemd-app                         # app logic and headless UI
+cargo test -p liltmd-core --lib                  # engine unit tests
+cargo test -p liltmd-core --test fidelity        # Markdown fixtures
+cargo test -p liltmd-render                      # math + Mermaid renderers
+cargo test -p liltmd-app                         # app logic and headless UI
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
 
 Environment: Rust 1.89+ (measured on 1.100), no external services, no GPU required for tests.
 
-## 2. Engine tests (`seemd-core`)
+## 2. Engine tests (`liltmd-core`)
 
 ### 2.1 Unit tests in `src/*.rs`
 
@@ -51,15 +51,19 @@ For every fixture the tests assert:
 
 Two real engine bugs were found by these tests and fixed (link reference definitions not collected; nested list conversion breaking indentation). Both tests are enabled and passing (see `docs/RETRO.md`).
 
-## 3. Renderer tests (`seemd-render`)
+## 3. Renderer tests (`liltmd-render`)
 
 - **Math:** inline and display rendering, scripts, fractions, roots, delimiters, matrices, arrays, unknown commands, malformed input, and deeply nested expressions.
 - **Mermaid:** flowchart parsing (shapes, edge styles, labels, chains, `&` groups, subgraphs, directives), cycle handling, rank directions, sequence parsing (participants, all arrow forms, notes, nested blocks, autonumber), unsupported type cards, empty input, layout bounds and fit-scaling math, plus render smoke tests.
 
-## 4. App tests (`seemd-app`)
+## 4. App tests (`liltmd-app`)
 
 - `app`: switching panes, copying from read-only Preview, Focus mode cues, and screenshot demos.
+- `app::editor_interactions`: block menu, keyboard focus and moves, drop position before and after scrolling, cancellation, and Undo. Both Source paths check wrapped rows with line numbers on and off, drag selection, Shift+Left, and copied text.
+- `themes::tests::selection_contrast_in_builtin_themes`: selected text against the highlight (4.5:1) and the highlight against the editor (3:1) in both modes of every built-in theme.
 - `app_ui::automation`: scripted Tab events move focus between search options before capture.
+- `app_ui::modals`: multi-frame preset entry, replacement confirmation, deferred drafts, discard and restore, and retry after a real write failure during close or quit.
+- `settings_ui`, `widgets`, `theme` and `themes`: dialog geometry at 680 × 460 and 130% scale, switch labels and checked states, and dark input border contrast.
 - `config`: round trip through disk, recent-file de-duplication and cap, corrupt config falls back to defaults.
 - `sync`: reporting queues other views, following views do not echo back, `navigate_to` queues all views, disabled sync ignores reports.
 - `commands`: demo documents are valid Markdown with the expected constructs (front matter, outline, tables, math blocks), image path relativization, table snippet helper.
@@ -68,30 +72,32 @@ Two real engine bugs were found by these tests and fixed (link reference definit
 - `views::source` (style cache): cached job equals a fresh build after edits, block shifts and undo; cache invalidates on theme and font-size changes.
 - `doc` (snapshot worker): snapshots coalesce to the newest version, `Drop` flushes pending writes, cancelled snapshots are not rewritten after removal, multiple documents are written.
 
+Run `cargo test --locked -p liltmd-app app_ui::modals` for the dialog flows. After changing scale or focus handling, run `cargo test --locked -p liltmd-app -- --test-threads=8` to catch interference between UI tests. Compare painted sizes with the requested scale, not a second read of the font helper.
+
 ## 5. UI verification: automation screenshots and scripted input
 
 The real binary renders its real UI into a PNG and exits; no user preferences are read or written (`Config::default()`; recovery prompts suppressed). Both themes must be inspected.
 
 ```powershell
 # from the repo root, debug or release build
-target\debug\seemd.exe --screenshot out.png --theme light --demo default --preset default
-target\debug\seemd.exe --screenshot out.png --theme dark  --demo math --preset wysiwyg
-target\debug\seemd.exe --screenshot out.png --theme light --demo table_edit --preset default
-target\debug\seemd.exe --screenshot out.png --theme light --demo slash --preset default
-target\debug\seemd.exe --screenshot out.png --theme light --demo select --preset default
-target\debug\seemd.exe --screenshot out.png --theme light --demo typing --preset wysiwyg --type "Native **Markdown** editing. "
+target\debug\liltmd.exe --screenshot out.png --theme light --demo default --preset default
+target\debug\liltmd.exe --screenshot out.png --theme dark  --demo math --preset wysiwyg
+target\debug\liltmd.exe --screenshot out.png --theme light --demo table_edit --preset default
+target\debug\liltmd.exe --screenshot out.png --theme light --demo slash --preset default
+target\debug\liltmd.exe --screenshot out.png --theme light --demo select --preset default
+target\debug\liltmd.exe --screenshot out.png --theme light --demo typing --preset wysiwyg --type "Native **Markdown** editing. "
 ```
 
-Demos: `default` (full feature document), `table` (two tables), `table_edit` (opens a cell with the contextual toolbar), `math` (formulas), `slash` (opens the slash menu), `select` (selects a paragraph in the inline editor to show the floating toolbar), `typing` (opens an empty paragraph and injects real text input through the input queue; the injected text includes `**Markdown**` so the editor and preview visibly render bold), `newdoc` (creates a brand-new document after loading the demo, then types injected text straight into it, the regression check that a new document accepts keystrokes without a click), `mono` (document typeface set to IBM Plex Mono), `search` (fills find/replace), `settings`, `shortcuts`, `about`, `quit` (opens the save-before-quitting modal), `focus` (distraction-free mode), `empty`, `long` (generated 60-section document), `welcome` (no document). Presets are case-insensitive. Additional flags: `--theme-family <seemd|solarized|gruvbox|nord|catppuccin|tokyo-night|github|custom:<name>>`, `--ui-scale <0.8-1.3>`, `--chrome-density <0|1|2>`.
+Demos: `default` (full feature document), `table` (two tables), `table_edit` (opens a cell with the contextual toolbar), `math` (formulas), `slash` (opens the slash menu), `select` (selects a paragraph in the inline editor to show the floating toolbar), `typing` (opens an empty paragraph and injects real text input through the input queue; the injected text includes `**Markdown**` so the editor and preview visibly render bold), `newdoc` (creates a brand-new document after loading the demo, then types injected text straight into it, the regression check that a new document accepts keystrokes without a click), `mono` (document typeface set to IBM Plex Mono), `search` (fills find/replace), `settings`, `shortcuts`, `about`, `quit` (opens the save-before-quitting modal), `focus` (distraction-free mode), `empty`, `long` (generated 60-section document), `welcome` (no document). Presets are case-insensitive. Additional flags: `--theme-family <liltmd|solarized|gruvbox|nord|catppuccin|tokyo-night|github|custom:<name>>`, `--ui-scale <0.8-1.3>`, `--chrome-density <0|1|2>`.
 
 The [30 reference images](screenshots/) include Welcome, About, Settings, Visual, WYSIWYG math, and typing in both modes. The other captures cover Split, Source, Focus, tables, the slash menu, selection, Find, shortcuts, quit confirmation, new document input, mono text, 125% scale, Roomy density, and four alternate theme sets.
 
 At the default window size and scale, use these commands to check focus and pointer input:
 
 ```powershell
-target\debug\seemd.exe --screenshot menu.png --theme light --demo welcome --click '24,21'
-target\debug\seemd.exe --screenshot keyboard.png --theme dark --demo welcome --keys 'Tab,Tab'
-target\debug\seemd.exe --screenshot preview.png --theme dark --demo default --preset wysiwyg --click '1020,380'
+target\debug\liltmd.exe --screenshot menu.png --theme light --demo welcome --click '24,21'
+target\debug\liltmd.exe --screenshot keyboard.png --theme dark --demo welcome --keys 'Tab,Tab'
+target\debug\liltmd.exe --screenshot preview.png --theme dark --demo default --preset wysiwyg --click '1020,380'
 ```
 
 Check that the three-line **Menu** button opens its menu, two Tabs focus **+**, and clicking Preview shows **Preview active** and **Select text to copy**.
@@ -119,9 +125,13 @@ These items are not fully covered by automation and should be checked by hand be
 - [ ] **IME / input methods:** with a CJK IME (e.g. Japanese or Chinese), compose and confirm text in the Visual inline editor and Source editor; composition text appears and commits at the caret; emoji picker input works.
 - [ ] **Clipboard:** copy selected rendered text from Preview; copy code from a code card's Copy button; paste multi-line text into Visual and Source.
 - [ ] **External changes:** modify an open clean file externally → banner appears, Reload works; modify a dirty file → conflict banner, Save a copy and Keep mine behave; delete the file → missing banner, Save writes it back.
-- [ ] **Crash recovery:** make edits without saving, kill the process, relaunch → recovery prompt offers the draft, Restore opens it dirty, Discard removes it; clean documents do not prompt.
+- [ ] **Crash recovery:** set `LILTMD_DATA_DIR` to a fresh test directory. Use disposable files and wait for snapshots in `recovery/` before forcing only the test app to exit. Relaunch with the same directory and no automation flags. Check long paths, scrolling and the fixed footer. Cancel both discard confirmations, then discard one draft. Verify the others remain.
+- [ ] **Deferred drafts:** choose **Decide later**. Open and close the original file without editing it. Relaunch and restore the draft. Verify the tab has unsaved changes and the backup remains until you save.
+- [ ] **Settings switches:** with a screen reader, Tab to a switch. Verify the spoken name matches the row label and the checked state changes when you press Space.
+- [ ] **Save errors:** deny write access to a test destination. Try Save, closing an inactive tab and Save all before quitting. Cancel the native Save as picker and verify the error remains. Restore permission and retry. Verify the correct file contents and that only the requested close or quit occurs.
+- [ ] **Presets:** type a name without clicking the field, submit with Enter, then try a blank, built-in and duplicate name. Check Tab reaches Cancel and Escape backs out of replacement without losing the name.
 - [ ] **High DPI:** at 125%, 150% and 200% scaling, text, icons, hairlines and the caret stay crisp and aligned; window minimum size keeps the layout usable.
-- [ ] **Platform file associations:** after installing, double-clicking `.md` files opens Seemd (Windows installer, macOS bundle `CFBundleDocumentTypes`, Linux `.desktop` MimeType).
+- [ ] **Platform file associations:** after installing, double-clicking `.md` files opens LiltMD (Windows installer, macOS bundle `CFBundleDocumentTypes`, Linux `.desktop` MimeType).
 - [ ] **Both themes:** toggle System/Light/Dark in Settings; check hover, focus, selection, table editing, block menu, slash menu, toasts, banners and modals in each.
 
 ## 8. Adding tests

@@ -573,6 +573,33 @@ pub fn card<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R 
         .inner
 }
 
+/// Shared floating dialog frame: elevated surface, subtle border, large
+/// radius and shadow. `margin` is in logical points and is scaled by callers.
+pub fn dialog_frame(theme: &Theme, margin: f32) -> egui::Frame {
+    let p = &theme.palette;
+    let margin = margin.round().clamp(0.0, i8::MAX as f32) as i8;
+    egui::Frame::new()
+        .fill(p.bg_elevated)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .corner_radius(theme.radius(theme.metrics.radius_lg))
+        .inner_margin(egui::Margin::same(margin))
+        .shadow(egui::Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: p.shadow,
+        })
+}
+
+/// Shared dialog heading: 18pt semibold, scaled by the interface scale.
+pub fn dialog_title(ui: &mut Ui, theme: &Theme, title: &str) -> Response {
+    ui.label(
+        egui::RichText::new(title)
+            .font(FontId::new(fonts::fs(18.0), fonts::ui_semibold()))
+            .color(theme.palette.text_primary),
+    )
+}
+
 /// Simple hover tooltip helper for arbitrary responses.
 pub fn tooltip(response: Response, text: &str) -> Response {
     if text.is_empty() {
@@ -762,14 +789,17 @@ pub fn switch_width(theme: &Theme) -> f32 {
     40.0 * theme.unit()
 }
 
-/// A compact toggle switch. Returns the response; click toggles `on`.
-pub fn switch(ui: &mut Ui, theme: &Theme, on: bool) -> Response {
+/// A compact toggle switch labelled with its row label for accessibility.
+/// Returns the response; click toggles `on`.
+pub fn switch(ui: &mut Ui, theme: &Theme, on: bool, label: &str) -> Response {
     let p = &theme.palette;
     let u = theme.unit();
     let enabled = ui.is_enabled();
     let w = switch_width(theme);
     let h = 22.0 * u;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CheckBox, enabled, on, label));
     let t = if ui.style().animation_time <= 0.0 {
         if on {
             1.0
@@ -1043,7 +1073,7 @@ mod tests {
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 ui.set_width(width);
                 setting_row(ui, &theme, label, "", switch_width(&theme), |ui| {
-                    control = switch(ui, &theme, true).rect;
+                    control = switch(ui, &theme, true, label).rect;
                 });
             });
             output.textures_delta.clear();
@@ -1055,5 +1085,98 @@ mod tests {
             assert!(!control.intersects(text));
             assert_eq!(control.top() >= text.bottom(), stacked);
         }
+    }
+
+    #[test]
+    fn dialog_frame_and_title_share_theme_tokens_and_heading_style() {
+        use crate::theme::ResolvedTheme;
+        for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+            let theme = Theme::new(mode);
+            let frame = dialog_frame(&theme, 22.0);
+            assert_eq!(frame.fill, theme.palette.bg_elevated);
+            assert_eq!(frame.stroke.color, theme.palette.border_subtle);
+            assert_eq!(frame.stroke.width, 1.0);
+            assert_eq!(frame.corner_radius, theme.radius(theme.metrics.radius_lg));
+            assert_eq!(frame.inner_margin, egui::Margin::same(22));
+            assert_eq!(frame.shadow.color, theme.palette.shadow);
+
+            let ctx = egui::Context::default();
+            fonts::install(&ctx);
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                dialog_title(ui, &theme, "Rename preset");
+            });
+            output.textures_delta.clear();
+            let text = crate::app::painted_text(&output)
+                .find(|t| t.galley.text() == "Rename preset")
+                .expect("dialog title");
+            let format = &text.galley.job.sections[0].format;
+            assert_eq!(format.font_id.family, fonts::ui_semibold());
+            assert_eq!(format.font_id.size, fonts::fs(18.0));
+            assert_eq!(format.color, theme.palette.text_primary);
+        }
+    }
+
+    #[test]
+    fn switch_reports_checkbox_metadata_with_exact_label_and_state() {
+        use crate::theme::ResolvedTheme;
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        ctx.enable_accesskit();
+        let theme = Theme::new(ResolvedTheme::Dark);
+        for on in [true, false] {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                switch(ui, &theme, on, "Word wrap");
+            });
+            output.textures_delta.clear();
+            let update = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accesskit update");
+            let node = update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| {
+                    node.role() == egui::accesskit::Role::CheckBox
+                        && node.label() == Some("Word wrap")
+                })
+                .expect("checkbox node");
+            let expected = if on {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            };
+            assert_eq!(node.toggled(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn dark_input_field_border_uses_high_contrast_palette_token() {
+        use crate::theme::ResolvedTheme;
+        let theme = Theme::new(ResolvedTheme::Dark);
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let mut text = String::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            input_field(
+                ui,
+                &theme,
+                Id::new("test-input"),
+                &mut text,
+                "Hint",
+                180.0,
+                false,
+            );
+        });
+        output.textures_delta.clear();
+        let stroked = output.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => rect.stroke.color == theme.palette.input_border,
+            _ => false,
+        });
+        assert!(
+            stroked,
+            "input_field should paint its border with input_border"
+        );
     }
 }

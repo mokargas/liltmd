@@ -119,7 +119,7 @@ impl eframe::App for LiltMdApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             if self.docs.iter().any(|d| d.is_dirty()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.modal = Some(Modal::ConfirmQuit);
+                self.modal.get_or_insert(Modal::ConfirmQuit);
             } else {
                 self.save_config(&ctx);
             }

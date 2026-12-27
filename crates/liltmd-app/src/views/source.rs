@@ -1712,9 +1712,9 @@ pub fn show(
     doc.source.galley_rev = doc.source.mirror_rev;
     doc.source.viewport = Some(viewport);
 
-    // Visible byte range.
-    let top_local_y = (viewport.top() + offset.y - galley_pos.y).max(0.0);
-    let bottom_local_y = (viewport.bottom() + offset.y - galley_pos.y).max(0.0);
+    // The galley's screen origin already includes the scroll offset.
+    let top_local_y = (viewport.top() - galley_pos.y).max(0.0);
+    let bottom_local_y = (viewport.bottom() - galley_pos.y).max(0.0);
     let top_char = galley
         .cursor_from_pos(Vec2::new(0.0, top_local_y + 1.0))
         .index
@@ -1726,9 +1726,18 @@ pub fn show(
     let top_byte = char_index_to_byte(&doc.source.mirror, top_char);
     let bottom_byte = char_index_to_byte(&doc.source.mirror, bottom_char);
 
-    // Paint line numbers and the active-line tint behind the gutter.
+    // The caret belongs to a visual row, not necessarily the numbered row.
     let clip = viewport.intersect(pane_rect);
     let painter = ui.painter().with_clip_rect(clip);
+    if let Some(range) = edit_out
+        .cursor_range
+        .filter(|r| r.is_empty() && edit_out.response.has_focus())
+    {
+        let caret = galley
+            .pos_from_cursor(range.primary)
+            .translate(galley_pos.to_vec2());
+        paint_caret_row(&painter, theme, galley_pos.x, col_width - gutter_w, caret);
+    }
     let cursor_line = line_of_offset(
         &doc.source.line_starts,
         doc.source.cursor.min(doc.source.mirror.len()),
@@ -1765,17 +1774,6 @@ pub fn show(
                 galley_num,
                 number_color,
             );
-            if active {
-                let row_h = pos.max.y.max(line_height);
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new(galley_pos.x - gutter_w + 6.0, y),
-                        Vec2::new(col_width - gutter_w - 12.0, row_h),
-                    ),
-                    theme.radius(3),
-                    crate::widgets::with_alpha(p.accent, 0x0C),
-                );
-            }
         }
     }
 
@@ -1795,6 +1793,23 @@ pub fn show(
     doc.source.top_byte = top_byte;
 }
 
+fn paint_caret_row(painter: &egui::Painter, theme: &Theme, text_x: f32, width: f32, caret: Rect) {
+    let row = Rect::from_min_size(
+        Pos2::new(text_x - 6.0, caret.top()),
+        Vec2::new(width, caret.height()),
+    );
+    painter.rect_filled(
+        row,
+        theme.radius(3),
+        crate::widgets::with_alpha(theme.palette.accent, 0x0C),
+    );
+    painter.rect_filled(
+        Rect::from_center_size(row.left_center(), Vec2::new(2.0, row.height() * 0.65)),
+        theme.radius(1),
+        theme.palette.accent_text,
+    );
+}
+
 struct WindowOutcome {
     galley: Arc<egui::Galley>,
     galley_pos: Pos2,
@@ -1802,8 +1817,6 @@ struct WindowOutcome {
     slice_end: usize,
     content_viewport: Rect,
     slice_top_content: f32,
-    cursor_update: Option<usize>,
-    selection_update: Option<Option<(usize, usize)>>,
 }
 
 fn move_selection_cursor(
@@ -2250,9 +2263,6 @@ fn show_windowed(
     let dark_key = theme.is_dark();
     let size_bits = typography.source_font_size.to_bits();
     let parsed_rev_key = doc.parsed_rev;
-    let cursor_before = doc.source.cursor;
-    let selection_before = doc.source.selection;
-    let focus_hint = ui.memory(|m| m.has_focus(editor_id));
 
     let output = scroll.show_viewport(ui, |ui, content_viewport| {
         let content_height = (18.0 + total_text_height + 60.0).max(content_viewport.height());
@@ -2329,11 +2339,49 @@ fn show_windowed(
         let clip = ui.clip_rect().intersect(pane_rect);
         let painter = ui.painter().with_clip_rect(clip);
 
-        let cursor_line = line_of_offset(
-            line_starts,
-            clamp_to_char(mirror, cursor_before.min(mirror.len())),
+        let interact_rect = Rect::from_min_size(
+            galley_pos - Vec2::new(6.0, 0.0),
+            Vec2::new(col_width - gutter_w, galley.size().y),
         );
-        let focused_now = focus_hint || ui.memory(|m| m.has_focus(editor_id));
+        let response = ui
+            .interact(interact_rect, editor_id, egui::Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::Text);
+        response.widget_info(|| {
+            egui::WidgetInfo::text_edit(ui.is_enabled(), slice_text, slice_text, "")
+        });
+        let pressed =
+            response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+        let dragging = response.dragged_by(egui::PointerButton::Primary)
+            || response.drag_stopped_by(egui::PointerButton::Primary);
+        if want_focus || pressed || response.clicked() {
+            response.request_focus();
+        }
+        if let Some(pos) = response
+            .interact_pointer_pos()
+            .filter(|_| pressed || dragging || response.clicked())
+        {
+            let hit = galley.cursor_from_pos(pos - galley_pos);
+            let byte = slice_start + char_index_to_byte(slice_text, hit.index.0);
+            doc.source.prefer_next_row = hit.prefer_next_row;
+            if response.double_clicked() {
+                let range = word_range_at(mirror, byte);
+                doc.source.cursor = range.end;
+                doc.source.selection = (!range.is_empty()).then_some((range.start, range.end));
+            } else {
+                // Crossing the drag threshold extends the original press, never re-anchors it.
+                let extend = dragging || ui.input(|i| i.modifiers.shift);
+                move_selection_cursor(
+                    mirror,
+                    &mut doc.source.cursor,
+                    &mut doc.source.selection,
+                    byte,
+                    extend,
+                );
+            }
+        }
+        let cursor = clamp_to_char(mirror, doc.source.cursor);
+        let cursor_line = line_of_offset(line_starts, cursor);
+        let focused_now = response.has_focus();
         if typography.source_line_numbers {
             let number_color = p.text_tertiary;
             let current_color = p.accent_text;
@@ -2356,25 +2404,15 @@ fn show_windowed(
                 );
                 let x = galley_pos.x - 14.0 - galley_num.size().x;
                 painter.galley(
-                    Pos2::new(x, y + (h - galley_num.size().y) * 0.5),
+                    Pos2::new(x, y + (line_height - galley_num.size().y) * 0.5),
                     galley_num,
                     number_color,
                 );
-                if active {
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(galley_pos.x - 6.0, y),
-                            Vec2::new((col_width - gutter_w - 12.0).max(1.0), h),
-                        ),
-                        theme.radius(3),
-                        crate::widgets::with_alpha(p.accent, 0x0C),
-                    );
-                }
             }
         }
 
         let mut painted = Arc::clone(&galley);
-        if let Some((s, e)) = selection_before {
+        if let Some((s, e)) = doc.source.selection {
             let s = clamp_to_char(mirror, s).clamp(slice_start, slice_end);
             let e = clamp_to_char(mirror, e).clamp(slice_start, slice_end);
             if s < e {
@@ -2394,103 +2432,23 @@ fn show_windowed(
                 }
             }
         }
-        painter.galley(galley_pos, Arc::clone(&painted), p.text_primary);
-
-        if focused_now && selection_before.is_none() {
-            let cursor = clamp_to_char(mirror, cursor_before);
-            if cursor >= slice_start && cursor <= slice_end {
-                let local = byte_to_char_index(slice_text, cursor - slice_start);
-                let pos = galley.pos_from_cursor(CCursor::new(local));
-                let mut rect = Rect::from_min_max(
-                    galley_pos + pos.min.to_vec2(),
-                    galley_pos + pos.max.to_vec2(),
-                );
-                if rect.width() < 1.0 {
-                    let x = (rect.min.x + rect.max.x) * 0.5;
-                    rect = Rect::from_min_max(
-                        Pos2::new(x - 0.5, rect.min.y),
-                        Pos2::new(x + 0.5, rect.max.y),
-                    );
-                }
-                egui::text_selection::visuals::paint_text_cursor(ui, &painter, rect, 0.0);
-            }
-        }
-
-        let interact_rect = Rect::from_min_size(
-            Pos2::new(
-                content_origin.x + left_margin + gutter_w,
-                content_origin.y + 18.0 + line_tops.get(first_line).copied().unwrap_or(0.0),
-            ),
-            Vec2::new(
-                (col_width - gutter_w).max(1.0),
-                (line_tops
-                    .get(last_line + 1)
-                    .copied()
-                    .unwrap_or(total_text_height)
-                    - line_tops.get(first_line).copied().unwrap_or(0.0))
-                .max(1.0),
-            ),
-        );
-        let response = ui.interact(interact_rect, editor_id, egui::Sense::click_and_drag());
-        response.widget_info(|| {
-            egui::WidgetInfo::text_edit(ui.is_enabled(), slice_text, slice_text, "")
-        });
-        if want_focus {
-            ui.memory_mut(|m| m.request_focus(editor_id));
-        }
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-        }
-        let mut cursor_update: Option<usize> = None;
-        let mut selection_update: Option<Option<(usize, usize)>> = None;
-        let map_pos = |pos: Pos2| -> usize {
-            let local = Vec2::new(pos.x - galley_pos.x, pos.y - galley_pos.y);
-            let idx = galley.cursor_from_pos(local).index.0;
-            let local_byte = char_index_to_byte(slice_text, idx);
-            (slice_start + local_byte).min(mirror.len())
-        };
-        let shift = ui.input(|i| i.modifiers.shift);
-        let pressed = ui.input(|i| i.pointer.primary_pressed());
-        if response.double_clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                ui.memory_mut(|m| m.request_focus(editor_id));
-                let b = map_pos(pos);
-                let range = word_range_at(mirror, b);
-                cursor_update = Some(range.end);
-                selection_update = Some(if range.start < range.end {
-                    Some((range.start, range.end))
-                } else {
-                    None
-                });
-            }
-        } else if (response.is_pointer_button_down_on() && pressed) || response.drag_started() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                ui.memory_mut(|m| m.request_focus(editor_id));
-                let b = map_pos(pos);
-                let anchor = if shift {
-                    selection_anchor(cursor_before, selection_before).unwrap_or(cursor_before)
-                } else {
-                    b
-                };
-                cursor_update = Some(b);
-                selection_update = Some(if anchor == b {
-                    None
-                } else {
-                    Some((anchor.min(b), anchor.max(b)))
-                });
-            }
-        } else if response.dragged() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let b = map_pos(pos);
-                let anchor =
-                    selection_anchor(cursor_before, selection_before).unwrap_or(cursor_before);
-                cursor_update = Some(b);
-                selection_update = Some(if anchor == b {
-                    None
-                } else {
-                    Some((anchor.min(b), anchor.max(b)))
-                });
-            }
+        painter.galley(galley_pos, painted, p.text_primary);
+        if focused_now
+            && doc.source.selection.is_none()
+            && (slice_start..=slice_end).contains(&cursor)
+        {
+            let mut local = CCursor::new(byte_to_char_index(slice_text, cursor - slice_start));
+            local.prefer_next_row = doc.source.prefer_next_row;
+            let rect = galley
+                .pos_from_cursor(local)
+                .translate(galley_pos.to_vec2());
+            paint_caret_row(&painter, theme, galley_pos.x, col_width - gutter_w, rect);
+            egui::text_selection::visuals::paint_text_cursor(
+                ui,
+                &painter,
+                rect.expand2(Vec2::new(0.5, 0.0)),
+                0.0,
+            );
         }
 
         WindowOutcome {
@@ -2500,20 +2458,12 @@ fn show_windowed(
             slice_end,
             content_viewport,
             slice_top_content,
-            cursor_update,
-            selection_update,
         }
     });
 
     let outcome = output.inner;
     let viewport = output.inner_rect;
     let offset = output.state.offset();
-    if let Some(sel) = outcome.selection_update {
-        doc.source.selection = sel;
-    }
-    if let Some(cursor) = outcome.cursor_update {
-        doc.source.cursor = clamp_to_char(&doc.source.mirror, cursor);
-    }
 
     let slice_start = outcome.slice_start.min(doc.source.mirror.len());
     let slice_end = outcome

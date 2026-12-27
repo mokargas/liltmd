@@ -59,70 +59,60 @@ fn prepare_view_for_frame(doc: &OpenDoc, view: &mut VisualViewState, rev: u64) {
 fn update_drag_drop(
     ui: &Ui,
     drag: &mut Option<DragState>,
-    positions: &[(usize, f32, f32)],
+    blocks: &[(usize, Rect)],
     block_count: usize,
-    top_pad: f32,
-    left_margin: f32,
-) -> (Option<(usize, f32, f32)>, Option<(usize, usize)>) {
-    let mut drop_indicator = None;
-    let mut drop_move = None;
-    if let Some(d) = drag.as_ref() {
-        if d.active {
-            let from = d.from;
-            let started_at = d.started_at;
-            let pointer = ui.input(|i| i.pointer.interact_pos()).unwrap_or(started_at);
-            // Find the insertion gap closest to the pointer.
-            let mut target = block_count;
-            let mut line_y = top_pad;
-            let mut line_x = left_margin;
-            for (i, (_, top, height)) in positions.iter().enumerate() {
-                if pointer.y < top + height * 0.5 {
-                    target = i;
-                    line_y = *top;
-                    line_x = left_margin;
-                    break;
-                }
-                target = i + 1;
-                line_y = top + height + 6.0;
-                line_x = left_margin;
-            }
-            drop_indicator = Some((target, line_y, line_x));
-            if ui.input(|i| i.pointer.any_released()) {
-                if target != from && !(target == from + 1) {
-                    // target is an insertion index in the original list;
-                    // translate to final index after removal.
-                    let final_to = if target > from { target - 1 } else { target };
-                    drop_move = Some((from, final_to));
-                }
-                *drag = None;
-            }
-        }
-    }
-    (drop_indicator, drop_move)
-}
-
-fn paint_drop_indicator(
-    ui: &Ui,
     viewport: Rect,
-    scroll_offset_y: f32,
-    drop_indicator: Option<(usize, f32, f32)>,
     col_width: f32,
     theme: &Theme,
-) {
-    if let Some((_, ly, lx)) = drop_indicator {
-        let p = &theme.palette;
-        let vp = viewport;
-        let y_screen = vp.top() + ly - scroll_offset_y;
-        if y_screen >= vp.top() - 4.0 && y_screen <= vp.bottom() + 4.0 {
-            ui.painter().with_clip_rect(vp).line_segment(
-                [Pos2::new(lx, y_screen), Pos2::new(lx + col_width, y_screen)],
-                Stroke::new(2.0, p.accent),
-            );
-            ui.painter()
-                .with_clip_rect(vp)
-                .circle_filled(Pos2::new(lx, y_screen), 3.0, p.accent);
+) -> Option<(usize, usize)> {
+    let from = drag.as_ref()?.from;
+    let (pointer, released, cancelled) = ui.input(|i| {
+        (
+            i.pointer.interact_pos(),
+            i.pointer.primary_released(),
+            !i.focused || i.key_pressed(egui::Key::Escape),
+        )
+    });
+    if cancelled || !ui.input(|i| i.pointer.primary_down()) {
+        *drag = None;
+        if cancelled || !released {
+            return None;
         }
     }
+    let pointer = pointer.filter(|pos| viewport.contains(*pos))?;
+    if !released {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+
+    // Only rendered blocks have screen coordinates. Their indices still refer
+    // to the full document, even when the scroll area skips a long prefix.
+    let split = blocks.partition_point(|(_, r)| r.center().y <= pointer.y);
+    let (before, after) = blocks.split_at(split);
+    let (gap, start) = match (before.last(), after.first()) {
+        (Some((i, a)), Some((j, b))) if *i + 1 == *j => {
+            (*j, Pos2::new(b.left(), (a.bottom() + b.top()) * 0.5))
+        }
+        (None, Some((0, b))) => (0, b.left_top() - Vec2::new(0.0, 6.0)),
+        (Some((i, a)), None) if *i + 1 == block_count => {
+            (block_count, a.left_bottom() + Vec2::new(0.0, 6.0))
+        }
+        _ => return None,
+    };
+    let to = if gap > from { gap - 1 } else { gap };
+    if from == to || !viewport.contains(start) {
+        return None;
+    }
+    if released {
+        return Some((from, to));
+    }
+
+    let painter = ui.painter().with_clip_rect(viewport);
+    painter.line_segment(
+        [start, start + Vec2::new(col_width, 0.0)],
+        Stroke::new(2.0, theme.palette.accent),
+    );
+    painter.circle_filled(start, 3.0, theme.palette.accent);
+    None
 }
 
 fn apply_drop_move(
@@ -280,7 +270,12 @@ pub fn show(
     let text = Arc::clone(&doc.parsed_text);
     let mut editor_rect_this_frame: Option<Rect> = None;
     let mut code_rect_this_frame: Option<Rect> = None;
-    let mut drag = view.drag.take().filter(|_| !focus_mode);
+    let mut drag = view
+        .drag
+        .take()
+        .filter(|d| current && !focus_mode && d.base_rev == rev);
+    let mut keyboard_move = None;
+    let handle_id = |i: usize| Id::new(("liltmd-block-handle", doc.doc.id, i));
 
     let output = scroll.show(ui, |ui| {
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg_editor);
@@ -495,7 +490,7 @@ pub fn show(
                         }
                     }
 
-                    if focus_mode { continue; }
+                    if focus_mode || active_edit_slot.is_some() || code_edit_slot.is_some() { continue; }
 
                     // Hover tracking for the block gutter handle.
                     let hovered_now = ui.rect_contains_pointer(block_out.rect);
@@ -508,13 +503,16 @@ pub fn show(
                         Pos2::new(block_out.rect.left() - 30.0, block_out.rect.top() + 2.0),
                         Vec2::splat(22.0),
                     );
-                    let handle = ui.interact(handle_rect, Id::new(("liltmd-block-handle", i)), Sense::click_and_drag());
-                    let show_handle = hovered_now || handle.hovered() || drag.as_ref().map(|d| d.from == i && d.active).unwrap_or(false);
-                    if show_handle && active_edit_slot.is_none() && code_edit_slot.is_none() {
-                        let hov = handle.hovered() || handle.dragged();
+                    let handle = ui.interact(handle_rect, handle_id(i), Sense::click_and_drag())
+                        .on_hover_cursor(CursorIcon::Grab)
+                        .on_hover_text("Drag to move, click for block actions, or use Alt+Up/Down");
+                    handle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Block {} actions", i + 1)));
+                    let hov = handle.hovered() || handle.dragged() || handle.has_focus();
+                    if hovered_now || hov || handle.clicked() || drag.as_ref().is_some_and(|d| d.from == i) {
                         if hov {
                             ui.painter().rect_filled(handle_rect, theme.radius(4), p.bg_hover);
                         }
+                        widgets::focus_ring(ui, theme, handle_rect, handle.has_focus());
                         ui.painter().text(
                             handle_rect.center(),
                             Align2::CENTER_CENTER,
@@ -522,16 +520,23 @@ pub fn show(
                             widgets::phosphor(15.0),
                             if hov { p.text_primary } else { p.text_tertiary },
                         );
-                        if current && handle.clicked() {
+                        if handle.clicked() {
                             open_block_menu_click = Some(i);
                         }
-                        if current && handle.drag_started() {
-                            let pointer = ui.input(|inp| inp.pointer.interact_pos()).unwrap_or(handle_rect.center());
-                            drag = Some(DragState { from: i, active: true, started_at: pointer });
+                        if handle.drag_started_by(egui::PointerButton::Primary) {
+                            view.block_menu = None;
+                            drag = Some(DragState { from: i, base_rev: rev });
+                        }
+                        if handle.has_focus() && drag.is_none() && view.block_menu.is_none() {
+                            if i > 0 && ui.input_mut(|inp| inp.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp)) {
+                                keyboard_move = Some((i, i - 1));
+                            } else if i < last_idx && ui.input_mut(|inp| inp.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown)) {
+                                keyboard_move = Some((i, i + 1));
+                            }
                         }
                     }
                     // Subtle hover bar in the gutter.
-                    if hovered_now && active_edit_slot.is_none() && code_edit_slot.is_none() && drag.is_none() {
+                    if hovered_now && drag.is_none() {
                         ui.painter().rect_filled(
                             Rect::from_min_size(Pos2::new(block_out.rect.left() - 12.0, block_out.rect.top() + 4.0), Vec2::new(2.0, 14.0)),
                             1.0,
@@ -545,24 +550,18 @@ pub fn show(
     });
 
     // Drag target computation.
-    let (drop_indicator, drop_move) = update_drag_drop(
+    let drop_move = update_drag_drop(
         ui,
         &mut drag,
-        &positions,
+        &block_rects,
         parsed.blocks.len(),
-        top_pad,
-        left_margin,
-    );
-
-    // Draw drop indicator inside the scroll viewport (painted on top).
-    paint_drop_indicator(
-        ui,
-        output.inner_rect,
-        output.state.offset().y,
-        drop_indicator,
+        output.inner_rect.intersect(ui.clip_rect()),
         col_width,
         theme,
     );
+    if let Some((_, to)) = keyboard_move {
+        ui.memory_mut(|m| m.request_focus(handle_id(to)));
+    }
 
     let offset = output.state.offset();
     let viewport = output.inner_rect;
@@ -738,7 +737,9 @@ pub fn show(
     }
 
     // 8. Execute drag reorder.
-    apply_drop_move(doc, parse_service, sync, drop_move);
+    if doc.doc.revision() == rev {
+        apply_drop_move(doc, parse_service, sync, drop_move.or(keyboard_move));
+    }
 
     // 9. Execute the slash command. The "/query" text is removed from the block
     // where it was typed, then the command is applied to that same block.

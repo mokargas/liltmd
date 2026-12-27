@@ -7,25 +7,29 @@ use eframe::egui::{
 
 use crate::app::LiltMdApp;
 use crate::fonts;
-use crate::theme::{DocFont, ThemeMode};
+use crate::theme::{DocFont, Theme, ThemeMode};
 use crate::widgets::{self, ButtonKind};
 
-impl LiltMdApp {
-    fn window_frame(&self, margin: f32) -> egui::Frame {
-        let p = self.theme.palette;
-        egui::Frame::new()
-            .fill(p.bg_elevated)
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .corner_radius(self.theme.radius(self.theme.metrics.radius_lg))
-            .inner_margin(egui::Margin::same(margin.round() as i8))
-            .shadow(egui::Shadow {
-                offset: [0, 10],
-                blur: 28,
-                spread: 0,
-                color: p.shadow,
-            })
-    }
+const DIALOG_MARGIN: f32 = 22.0;
+const DIALOG_EDGE_GAP: f32 = 12.0;
+const DIALOG_ITEM_GAP: f32 = 6.0;
+const DIALOG_RULE_GAP: f32 = 8.0;
 
+fn dialog_rule(ui: &mut egui::Ui, theme: &Theme, u: f32) {
+    ui.add_space(DIALOG_RULE_GAP * u);
+    widgets::h_separator(ui, theme);
+    ui.add_space(DIALOG_RULE_GAP * u);
+}
+
+fn dialog_subheading(ui: &mut egui::Ui, theme: &Theme, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .font(FontId::new(fonts::fs(12.5), fonts::ui_medium()))
+            .color(theme.palette.text_primary),
+    );
+}
+
+impl LiltMdApp {
     pub fn show_settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
@@ -34,12 +38,12 @@ impl LiltMdApp {
         let theme = self.theme;
         let p = theme.palette;
         let u = theme.unit();
-        let anchor_y = theme.tab_height() + 8.0;
+        let anchor_y = theme.tab_height() + 8.0 * u;
         let geo = responsive_window(ctx.content_rect().size(), u, 404.0, 760.0, anchor_y, 28.0);
-        let frame = self.window_frame(geo.margin);
+        let frame = widgets::dialog_frame(&theme, geo.margin);
         egui::Window::new("Settings")
             .open(&mut open)
-            .anchor(Align2::RIGHT_TOP, [-14.0, anchor_y])
+            .anchor(Align2::RIGHT_TOP, [-geo.gap, anchor_y])
             .collapsible(false)
             .resizable(false)
             .title_bar(false)
@@ -50,12 +54,9 @@ impl LiltMdApp {
             .max_height(geo.outer_h)
             .show(ctx, |ui| {
                 ui.set_width(geo.content_w);
+                ui.spacing_mut().item_spacing.y = DIALOG_ITEM_GAP * u;
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Settings")
-                            .font(FontId::new(fonts::fs(16.0), fonts::ui_semibold()))
-                            .color(p.text_primary),
-                    );
+                    widgets::dialog_title(ui, &theme, "Settings");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_button_sized(
                             ui,
@@ -72,7 +73,7 @@ impl LiltMdApp {
                         }
                     });
                 });
-                ui.add_space(8.0 * u);
+                dialog_rule(ui, &theme, u);
                 egui::ScrollArea::vertical()
                     .id_salt("settings-scroll")
                     .max_height(geo.scroll_h)
@@ -140,13 +141,9 @@ impl LiltMdApp {
                                 }
                             },
                         );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Theme set")
-                                .font(FontId::new(fonts::fs(12.5), fonts::ui_medium()))
-                                .color(p.text_primary),
-                        );
-                        ui.add_space(2.0);
+                        ui.add_space(4.0 * u);
+                        dialog_subheading(ui, &theme, "Theme set");
+                        ui.add_space(2.0 * u);
                         let families = crate::themes::family_list(&self.custom_themes);
                         let mut pick: Option<String> = None;
                         for (id, label) in &families {
@@ -160,9 +157,9 @@ impl LiltMdApp {
                         if let Some(id) = pick {
                             self.set_theme_family(&id, ui.ctx());
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(2.0 * u);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().item_spacing.x = 4.0 * u;
                             if widgets::button(
                                 ui,
                                 &theme,
@@ -217,9 +214,7 @@ impl LiltMdApp {
                             .font(FontId::new(fonts::fs(11.0), fonts::ui()))
                             .color(p.text_tertiary),
                         );
-                        ui.add_space(4.0 * u);
-                        widgets::h_separator(ui, &theme);
-                        ui.add_space(4.0 * u);
+                        dialog_rule(ui, &theme, u);
 
                         widgets::section_label(ui, &theme, "Typography & reading");
                         let font_options = ["Serif", "Sans", "Mono"];
@@ -302,9 +297,7 @@ impl LiltMdApp {
                                 }
                             },
                         );
-                        ui.add_space(4.0 * u);
-                        widgets::h_separator(ui, &theme);
-                        ui.add_space(4.0 * u);
+                        dialog_rule(ui, &theme, u);
 
                         widgets::section_label(ui, &theme, "Source editor");
                         widgets::setting_row(
@@ -335,7 +328,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.cfg.typography.source_wrap;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Word wrap").clicked() {
                                     v = !v;
                                     self.cfg.typography.source_wrap = v;
                                     self.cfg_dirty = true;
@@ -350,7 +343,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.cfg.typography.source_line_numbers;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Line numbers").clicked() {
                                     v = !v;
                                     self.cfg.typography.source_line_numbers = v;
                                     self.cfg_dirty = true;
@@ -365,16 +358,14 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.cfg.typography.show_markers;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Show Markdown markers").clicked() {
                                     v = !v;
                                     self.cfg.typography.show_markers = v;
                                     self.cfg_dirty = true;
                                 }
                             },
                         );
-                        ui.add_space(4.0 * u);
-                        widgets::h_separator(ui, &theme);
-                        ui.add_space(4.0 * u);
+                        dialog_rule(ui, &theme, u);
 
                         widgets::section_label(ui, &theme, "Workspace");
                         widgets::setting_row(
@@ -385,7 +376,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.toolbar_visible;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Toolbar").clicked() {
                                     v = !v;
                                     self.toolbar_visible = v;
                                     self.cfg_dirty = true;
@@ -400,7 +391,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.cfg.toolbar_bottom;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Toolbar at bottom").clicked() {
                                     v = !v;
                                     self.cfg.toolbar_bottom = v;
                                     self.cfg_dirty = true;
@@ -415,7 +406,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.status_bar_visible;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Status bar").clicked() {
                                     v = !v;
                                     self.status_bar_visible = v;
                                     self.cfg_dirty = true;
@@ -430,7 +421,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.sidebar_visible;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Sidebar").clicked() {
                                     v = !v;
                                     self.sidebar_visible = v;
                                     self.cfg_dirty = true;
@@ -445,7 +436,7 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.cfg.reduce_motion;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Reduce motion").clicked() {
                                     v = !v;
                                     self.cfg.reduce_motion = v;
                                     self.last_theme_resolved = None;
@@ -462,20 +453,16 @@ impl LiltMdApp {
                             switch_w,
                             |ui| {
                                 let mut v = self.sync.enabled;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                if widgets::switch(ui, &theme, v, "Synchronized scrolling").clicked() {
                                     v = !v;
                                     self.sync.enabled = v;
                                     self.cfg_dirty = true;
                                 }
                             },
                         );
-                        ui.add_space(2.0 * u);
-                        ui.label(
-                            RichText::new("Toolbar groups")
-                                .font(FontId::new(fonts::fs(11.5), fonts::ui_medium()))
-                                .color(p.text_secondary),
-                        );
-                        let mut groups = [
+                        ui.add_space(4.0 * u);
+                        dialog_subheading(ui, &theme, "Toolbar groups");
+                        let groups = [
                             ("File", &mut self.cfg.toolbar_groups.file),
                             ("Edit", &mut self.cfg.toolbar_groups.edit),
                             ("Format", &mut self.cfg.toolbar_groups.format),
@@ -483,12 +470,12 @@ impl LiltMdApp {
                             ("Insert", &mut self.cfg.toolbar_groups.insert),
                             ("Workspace", &mut self.cfg.toolbar_groups.workspace),
                         ];
-                        for (label, flag) in groups.iter_mut() {
+                        for (label, flag) in groups {
                             widgets::setting_row(ui, &theme, label, "", switch_w, |ui| {
-                                let mut v = **flag;
-                                if widgets::switch(ui, &theme, v).clicked() {
+                                let mut v = *flag;
+                                if widgets::switch(ui, &theme, v, label).clicked() {
                                     v = !v;
-                                    **flag = v;
+                                    *flag = v;
                                     self.cfg_dirty = true;
                                 }
                             });
@@ -537,8 +524,8 @@ impl LiltMdApp {
         let theme = self.theme;
         let p = theme.palette;
         let u = theme.unit();
-        let geo = responsive_window(ctx.content_rect().size(), u, 560.0, 640.0, 12.0, 28.0);
-        let frame = self.window_frame(geo.margin);
+        let geo = responsive_window(ctx.content_rect().size(), u, 560.0, 640.0, 12.0 * u, 28.0);
+        let frame = widgets::dialog_frame(&theme, geo.margin);
         egui::Window::new("Keyboard shortcuts")
             .open(&mut open)
             .collapsible(false)
@@ -552,12 +539,9 @@ impl LiltMdApp {
             .max_height(geo.outer_h)
             .show(ctx, |ui| {
                 ui.set_width(geo.content_w);
+                ui.spacing_mut().item_spacing.y = DIALOG_ITEM_GAP * u;
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Keyboard shortcuts")
-                            .font(FontId::new(fonts::fs(16.0), fonts::ui_semibold()))
-                            .color(p.text_primary),
-                    );
+                    widgets::dialog_title(ui, &theme, "Keyboard shortcuts");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_button_sized(
                             ui,
@@ -574,7 +558,7 @@ impl LiltMdApp {
                         }
                     });
                 });
-                ui.add_space(8.0 * u);
+                dialog_rule(ui, &theme, u);
                 let sections: &[(&str, &[(&str, &str)])] = &[
                     ("Files", &[
                         ("New document", "Ctrl+N"),
@@ -610,7 +594,11 @@ impl LiltMdApp {
                     .max_height(geo.scroll_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for (title, rows) in sections {
+                        ui.spacing_mut().item_spacing.y = 6.0 * u;
+                        for (index, (title, rows)) in sections.iter().enumerate() {
+                            if index > 0 {
+                                dialog_rule(ui, &theme, u);
+                            }
                             widgets::section_label(ui, &theme, title);
                             ui.add_space(2.0 * u);
                             for (label, keys) in rows.iter() {
@@ -640,13 +628,13 @@ impl LiltMdApp {
                                         Sense::hover(),
                                     );
                                     ui.painter().galley(
-                                        Pos2::new(rect.left() + 2.0, rect.top() + 2.0 * u),
+                                        Pos2::new(rect.left() + 2.0 * u, rect.top() + 2.0 * u),
                                         label_galley,
                                         p.text_secondary,
                                     );
                                     ui.painter().galley(
                                         Pos2::new(
-                                            rect.left() + 2.0,
+                                            rect.left() + 2.0 * u,
                                             rect.top() + 2.0 * u + label_h + 4.0 * u,
                                         ),
                                         key_galley,
@@ -659,7 +647,7 @@ impl LiltMdApp {
                                     );
                                     ui.painter().galley(
                                         Pos2::new(
-                                            rect.left() + 2.0,
+                                            rect.left() + 2.0 * u,
                                             rect.center().y - label_h / 2.0,
                                         ),
                                         label_galley,
@@ -667,7 +655,7 @@ impl LiltMdApp {
                                     );
                                     ui.painter().galley(
                                         Pos2::new(
-                                            rect.right() - 2.0 - key_w,
+                                            rect.right() - 2.0 * u - key_w,
                                             rect.center().y - key_h / 2.0,
                                         ),
                                         key_galley,
@@ -675,8 +663,8 @@ impl LiltMdApp {
                                     );
                                 }
                             }
-                            ui.add_space(10.0 * u);
                         }
+                        ui.add_space(10.0 * u);
                         ui.label(
                             RichText::new(
                                 "On macOS, use ⌘ instead of Ctrl. Shortcuts work while an editor has focus.",
@@ -684,7 +672,7 @@ impl LiltMdApp {
                             .font(FontId::new(fonts::fs(11.0), fonts::ui()))
                             .color(p.text_tertiary),
                         );
-                        ui.add_space(8.0 * u);
+                        ui.add_space(12.0 * u);
                     });
             });
         if !open {
@@ -700,8 +688,8 @@ impl LiltMdApp {
         let theme = self.theme;
         let p = theme.palette;
         let u = theme.unit();
-        let geo = responsive_window(ctx.content_rect().size(), u, 400.0, 640.0, 12.0, 48.0);
-        let frame = self.window_frame(geo.margin);
+        let geo = responsive_window(ctx.content_rect().size(), u, 400.0, 640.0, 12.0 * u, 48.0);
+        let frame = widgets::dialog_frame(&theme, geo.margin);
         egui::Window::new("About LiltMD")
             .open(&mut open)
             .collapsible(false)
@@ -715,12 +703,13 @@ impl LiltMdApp {
             .max_height(geo.outer_h)
             .show(ctx, |ui| {
                 ui.set_width(geo.content_w);
+                ui.spacing_mut().item_spacing.y = DIALOG_ITEM_GAP * u;
                 ui.horizontal(|ui| {
                     widgets::brand_mark(ui, 44.0 * u);
-                    ui.add_space(8.0 * u);
+                    ui.add_space(10.0 * u);
                     ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        widgets::wordmark(ui, &theme, 22.0);
+                        ui.spacing_mut().item_spacing.y = 2.0 * u;
+                        widgets::dialog_title(ui, &theme, "LiltMD");
                         ui.label(
                             RichText::new(format!(
                                 "Version {} · native Markdown editor",
@@ -730,7 +719,7 @@ impl LiltMdApp {
                             .color(p.text_secondary),
                         );
                     });
-                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_button_sized(
                             ui,
                             &theme,
@@ -746,20 +735,19 @@ impl LiltMdApp {
                         }
                     });
                 });
-                ui.add_space(10.0 * u);
+                dialog_rule(ui, &theme, u);
                 egui::ScrollArea::vertical()
                     .id_salt("about-scroll")
                     .max_height(geo.scroll_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0 * u;
                         ui.label(
                             RichText::new("A calm, native place to write Markdown. Three synchronized views (source, visual and preview) over one authoritative, source-preserving document buffer.")
                                 .font(FontId::new(fonts::fs(13.5), fonts::family(fonts::DOC_SERIF)))
                                 .color(p.text_primary),
                         );
-                        ui.add_space(12.0 * u);
-                        widgets::h_separator(ui, &theme);
-                        ui.add_space(8.0 * u);
+                        dialog_rule(ui, &theme, u);
                         for (label, value) in [
                             ("Engine", "liltmd-core (ropey, comrak, pulldown-cmark, syntect)".to_string()),
                             ("Interface", "Rust · egui 0.38 · eframe · wgpu".to_string()),
@@ -772,15 +760,14 @@ impl LiltMdApp {
                             ("Document engine", format!("liltmd-core {}", liltmd_core::version())),
                         ] {
                             about_info_row(ui, &theme, label, &value);
-                            ui.add_space(2.0 * u);
                         }
-                        ui.add_space(8.0 * u);
+                        ui.add_space(10.0 * u);
                         ui.label(
                             RichText::new("Licensed under the MIT License. Third-party licenses are listed in docs/DEPENDENCIES.md.")
                                 .font(FontId::new(fonts::fs(11.0), fonts::ui()))
                                 .color(p.text_tertiary),
                         );
-                        ui.add_space(8.0 * u);
+                        ui.add_space(10.0 * u);
                     });
             });
         if !open {
@@ -795,6 +782,7 @@ struct WindowGeometry {
     outer_h: f32,
     margin: f32,
     scroll_h: f32,
+    gap: f32,
 }
 
 fn responsive_window(
@@ -805,19 +793,21 @@ fn responsive_window(
     top_inset: f32,
     header_units: f32,
 ) -> WindowGeometry {
-    let margin = 16.0 * u;
-    let gap = 12.0;
+    let margin = DIALOG_MARGIN * u;
+    let gap = DIALOG_EDGE_GAP * u;
     let max_outer_w = (viewport.x - gap * 2.0).max(240.0);
     let content_w = (base_w * u).min((max_outer_w - margin * 2.0).max(220.0));
     let outer_h = (viewport.y - top_inset - gap).max(180.0).min(max_h_cap * u);
     let header_h = header_units * u;
     let inner_h = (outer_h - margin * 2.0).max(80.0);
-    let scroll_h = (inner_h - header_h - 8.0 * u).max(60.0);
+    let header_block = header_h + (DIALOG_ITEM_GAP + DIALOG_RULE_GAP * 2.0) * u + 1.0;
+    let scroll_h = (inner_h - header_block - DIALOG_ITEM_GAP * u).max(60.0);
     WindowGeometry {
         content_w,
         outer_h,
         margin,
         scroll_h,
+        gap,
     }
 }
 
@@ -1050,15 +1040,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_and_shortcuts_fit_small_windows_at_large_scale() {
+    fn dialogs_fit_small_windows_at_max_scale_and_density_with_shared_headings() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(680., 460.));
-        for settings in [true, false] {
+        for which in ["settings", "shortcuts", "about"] {
             let ctx = egui::Context::default();
             let dir = tempfile::tempdir().unwrap();
             let mut app = crate::app::screenshot_app(&ctx, dir.path());
-            app.theme = crate::theme::Theme::with_scale(crate::theme::ResolvedTheme::Light, 1.3);
-            app.settings_open = settings;
-            app.shortcuts_open = !settings;
+            app.cfg.typography.ui_scale = 1.3;
+            app.cfg.toolbar_density = 2;
+            app.reload_theme(&ctx, crate::theme::ResolvedTheme::Light);
+            app.settings_open = which == "settings";
+            app.shortcuts_open = which == "shortcuts";
+            app.about_open = which == "about";
             let mut draw = || {
                 let input = egui::RawInput {
                     screen_rect: Some(screen),
@@ -1067,26 +1060,76 @@ mod tests {
                 let mut output = ctx.run_ui(input, |_| {
                     app.show_settings_window(&ctx);
                     app.show_shortcuts_window(&ctx);
+                    app.show_about_window(&ctx);
                 });
                 output.textures_delta.clear();
                 output
             };
             draw(); // egui measures floating windows before painting them.
             let output = draw();
-            let bounds = |label: &str| {
-                let rect = crate::app::painted_text(&output)
+            let shape = |label: &str| {
+                crate::app::painted_text(&output)
                     .find(|t| t.galley.text() == label)
                     .unwrap_or_else(|| panic!("missing {label}"))
-                    .visual_bounding_rect();
-                assert!(screen.contains_rect(rect), "{label}: {rect:?}");
+            };
+            let bounds = |label: &str| {
+                let rect = shape(label).visual_bounding_rect();
+                assert!(screen.contains_rect(rect), "{which} {label}: {rect:?}");
                 rect
             };
-            if settings {
-                let title = bounds("Settings");
-                assert!(title.top() >= app.theme.tab_height());
-                assert!(bounds("Theme set").top() > title.bottom());
-            } else {
-                assert!(!bounds("New document").intersects(bounds("Ctrl+N")));
+            let title = match which {
+                "settings" => "Settings",
+                "shortcuts" => "Keyboard shortcuts",
+                _ => "LiltMD",
+            };
+            let title_shape = shape(title);
+            let title_rect = title_shape.visual_bounding_rect();
+            assert!(
+                screen.contains_rect(title_rect),
+                "{which} {title}: {title_rect:?}"
+            );
+            let format = &title_shape.galley.job.sections[0].format;
+            assert_eq!(format.font_id.family, fonts::ui_semibold(), "{which}");
+            assert_eq!(format.font_id.size, 18.0 * 1.3, "{which}");
+            match which {
+                "settings" => {
+                    assert!(title_rect.top() >= app.theme.tab_height());
+                    assert!(bounds("Theme mode").top() > title_rect.bottom());
+                }
+                "shortcuts" => {
+                    assert!(!bounds("New document").intersects(bounds("Ctrl+N")));
+                }
+                _ => {
+                    assert!(bounds("Engine").top() > title_rect.bottom());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn responsive_dialog_margins_are_scaled_and_fit_min_viewport() {
+        let viewport = Vec2::new(680., 460.);
+        for u in [0.8 * 0.88, 1.0, 1.3 * 1.14] {
+            let cases = [
+                (404., 760., 42.0 * u + 8.0 * u, 28.),
+                (560., 640., 12.0 * u, 28.),
+                (400., 640., 12.0 * u, 48.),
+            ];
+            for (base_w, cap, top_inset, header_units) in cases {
+                let geo = responsive_window(viewport, u, base_w, cap, top_inset, header_units);
+                let base_margin = geo.margin / u;
+                assert!(
+                    (20.0..=24.0).contains(&base_margin),
+                    "margin {base_margin}pt at u={u}"
+                );
+                assert!(geo.outer_h <= viewport.y, "height at u={u}");
+                assert!(geo.scroll_h >= 60.0, "scroll height at u={u}");
+                let outer_w = geo.content_w + geo.margin * 2.0;
+                assert!(
+                    outer_w <= viewport.x - geo.gap * 2.0 + 0.01,
+                    "width {outer_w} at u={u}"
+                );
+                assert!(geo.content_w > 0.0);
             }
         }
     }

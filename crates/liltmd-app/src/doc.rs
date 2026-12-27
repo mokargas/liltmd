@@ -341,6 +341,8 @@ pub struct SourceState {
     pub mirror_rev: u64,
     /// Cursor byte offset, updated from the editor each frame.
     pub cursor: usize,
+    /// At a soft wrap, the same byte can be at either end of two rows.
+    pub prefer_next_row: bool,
     /// Byte offset of the first visible line, for scroll sync.
     pub top_byte: usize,
     /// Fractional scroll offset within the top line (0..1).
@@ -395,6 +397,7 @@ impl SourceState {
             mirror: text.to_string(),
             mirror_rev: revision,
             cursor: 0,
+            prefer_next_row: false,
             top_byte: 0,
             top_fraction: 0.0,
             scroll_to_byte: None,

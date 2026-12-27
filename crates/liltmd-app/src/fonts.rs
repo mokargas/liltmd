@@ -6,6 +6,7 @@
 //! SIL Open Font License 1.1 (see `assets/fonts/OFL-*.txt`).
 
 use eframe::egui::{Context, FontData, FontDefinitions, FontFamily};
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -281,17 +282,32 @@ pub fn install(ctx: &Context) {
 // Interface scale
 // ---------------------------------------------------------------------------
 
+#[cfg(not(test))]
 static UI_SCALE_BITS: AtomicU32 = AtomicU32::new(1000);
+
+// Parallel headless tests each run their own UI thread and theme.
+#[cfg(test)]
+thread_local! {
+    static UI_SCALE_BITS: std::cell::Cell<u32> = const { std::cell::Cell::new(1000) };
+}
 
 /// Set the interface scale (1.0 = 100%). Called by `Theme::apply_global`.
 pub fn set_ui_scale(scale: f32) {
     let s = scale.clamp(0.7, 1.6);
-    UI_SCALE_BITS.store((s * 1000.0).round() as u32, Ordering::Relaxed);
+    let bits = (s * 1000.0).round() as u32;
+    #[cfg(not(test))]
+    UI_SCALE_BITS.store(bits, Ordering::Relaxed);
+    #[cfg(test)]
+    UI_SCALE_BITS.set(bits);
 }
 
 /// Current interface scale factor.
 pub fn ui_scale() -> f32 {
-    UI_SCALE_BITS.load(Ordering::Relaxed) as f32 / 1000.0
+    #[cfg(not(test))]
+    let bits = UI_SCALE_BITS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = UI_SCALE_BITS.get();
+    bits as f32 / 1000.0
 }
 
 /// Scale a designed font size (in points) by the interface scale. Document

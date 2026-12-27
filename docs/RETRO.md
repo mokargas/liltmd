@@ -16,7 +16,7 @@ This is a running record of what was built, in what order, what broke, how it wa
 
 `egui_commonmark` 0.27 was included in the workspace and its renderer inspected. It renders Markdown through egui `RichText`, which has only one font family at a time: `strong()` changes colour/weight flags but cannot select a bold font face, so bold text in a Spectral document was merely recoloured, and `Heading` styling derives sizes from the theme's heading/body text styles rather than the document's configurable scale. It also gives no per-block anchor mapping for synchronized scrolling. Rather than ship a visually compromised preview, the app uses a shared native rich-text engine (`rich.rs`) built on the same block model and bundled bold/italic faces. `egui_commonmark` was removed from the dependencies (documented under "Evaluated but not adopted" in `docs/DEPENDENCIES.md`).
 
-## Stage 2: Document engine (`seemd-core`)
+## Stage 2: Document engine (`liltmd-core`)
 
 **Built:** Rope-backed `Document` with validated atomic `Transaction`s, inverse-edit undo/redo, typing/backspace coalescing, a 512-entry revision log for incremental view sync; comrak block model with byte ranges for every construct; pulldown-cmark inline spans; pure targeted edit operations; search/replace; syntect highlighting; atomic file IO, external-change detection and a recovery store; stats.
 
@@ -68,7 +68,7 @@ This is a running record of what was built, in what order, what broke, how it wa
 
 ## Stage 5: WYSIWYG and contextual controls
 
-**Built:** `views/visual.rs` (block virtualization, leaf hit testing, `InlineEditorHook`, code/math editor cards, slash menu, floating toolbar, block handles and drag reorder, block menu, task toggling, empty-document hint), `views/table_ui.rs` (cell editor, keyboard navigation, contextual toolbar, row/column/alignment operations), native math and Mermaid renderers in `seemd-render`.
+**Built:** `views/visual.rs` (block virtualization, leaf hit testing, `InlineEditorHook`, code/math editor cards, slash menu, floating toolbar, block handles and drag reorder, block menu, task toggling, empty-document hint), `views/table_ui.rs` (cell editor, keyboard navigation, contextual toolbar, row/column/alignment operations), native math and Mermaid renderers in `liltmd-render`.
 
 **Defects found in screenshots/tests and fixed**
 
@@ -93,7 +93,7 @@ This is a running record of what was built, in what order, what broke, how it wa
 
 - Generated the bespoke icon set (`scripts/make_icon.py`): warm paper rounded tile, folded page, ink "S" with persimmon underline/dot. Outputs 16–1024 px PNGs, multi-resolution ICO (DIB frames + PNG 256) and ICNS (icp4–icp6, ic07–ic14), verified by Pillow and by parsing the containers; runs are deterministic (identical SHA-256 across runs).
 - Windows: Inno Setup script with `.md/.markdown/.mdown/.mkd` associations and Start Menu/Desktop icons, plus a portable-zip fallback in `build-installer.ps1` (zip fallback exercised locally; Inno Setup compiler unavailable on the build machine, flagged as unverified).
-- macOS: `Info.plist` with `CFBundleDocumentTypes` and `net.daringfireball.markdown` UTI, `bundle.sh` producing `Seemd.app` and zip (script syntax-checked and zip step exercised with a placeholder binary; codesign/ditto branches unavailable on Windows).
+- macOS: `Info.plist` with `CFBundleDocumentTypes` and `net.daringfireball.markdown` UTI, `bundle.sh` producing `LiltMD.app` and zip (script syntax-checked and zip step exercised with a placeholder binary; codesign/ditto branches unavailable on Windows).
 - Linux: `.desktop` entry with MimeType, `package.sh` producing a tarball with binary, desktop file, icon and docs; optional AppImage when `appimagetool` exists (not installed here).
 - CI workflow: `check` job (fmt, clippy `-D warnings`, tests), `build` matrix across windows-latest/macos-latest/ubuntu-22.04 with packaging and artifact upload, and a `licenses` job producing a full transitive licence summary from `cargo metadata`.
 
@@ -133,14 +133,14 @@ User feedback after trying the built exe: cannot type in a new document; Setting
 - **Fonts could not be chosen, nor font sizes set.** Settings previously exposed "Body typeface: Serif/Sans" but no Explicit font list, and the only size controls were document size, reading width and source editor size; the *interface* text size was fixed. Now: `TypographySettings::doc_font` is a three-way `DocFont` (Spectral serif, Fira Sans sans, IBM Plex Mono mono) used for body, headings, bold/italic faces and inline editors; document size (13–26 px), reading width and source editor size remain; plus **Interface scale** 80–130% (steppers, applied through `fonts::fs` in chrome, `Metrics::scaled` for control heights and panel sizes, and egui text styles) and **Interface density** (Compact / Regular / Roomy) that scales toolbar/control heights and padding via `Theme::chrome_scale`. The interface scale demo at 125% (`docs/screenshots/light-scale-125.png`) shows larger labels, icons and controls without overlap; the mono typeface demo shows the whole document in IBM Plex Mono (`light-mono-typeface.png`).
 - **Contrast in the default light theme.** Buttons and controls were defined by 1.4:1 borders and muted icons. Light palette updated: `border_strong` `#D2CBBC → #948A76` (3.0:1 on panel), `text_tertiary` `#918A7E → #6F685C` (4.9:1), `text_secondary` `#696259 → #564F46` (7.2:1), `accent` `#B5542F → #AB4C28` (5.5:1 with white text), hover/active slightly deeper; dark theme tertiary raised to `#8D8579` (4.8:1) and `border_strong` to `#635A4E`. Secondary buttons now have a visible outline; chips, segmented-control tracks and steppers carry 1 px strong outlines; menu labels use `text_primary`; toolbar separators use `border_strong`; the status bar "Untitled" label replaced the redundant "Unsaved · Unsaved document".
 - **Toolbars too tight; make it configurable.** Toolbar height 36 → 44 px, `item_spacing.x` 1 → 3 px, group padding 8 → 12 px, separators 9 → 15 px wide; tab bar 42 px with 32 px tabs; status bar 26 → 28 px. In addition to the Appearance controls above, Settings → Workspace carries the existing toolbar visibility/position/group switches and the new Interface density. Screenshots at compact and roomy densities confirm the chrome changes (`crop` checks during development; default 100% in the shipped shots).
-- **Themes: common sets and bring-your-own.** New `themes.rs`: a `ThemeSpec` (nine colours) derives the full palette and syntax palette. Seven sets ship: Seemd (default), Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub, each with light and dark variants and a pair of preview swatches in the picker. Users drop JSON files into `<data dir>/themes/` (auto-created); Settings lists them, can reload, can save the current colours as a spec file, and can open the folder in the OS file manager. `--theme-family <id>` and `--theme-family custom:<name>` drive it from the CLI. Verified in screenshots for Gruvbox dark, Solarized light, Nord dark, Catppuccin light (`docs/screenshots/theme-*.png`); 6 unit tests cover spec validation, palette derivation, on-accent contrast, custom file round-trips, invalid-file errors and family listing.
-- **Widget ids in repeated settings rows.** Adding a second "Compact" segmented option (Interface density) triggered egui's red "First use of widget ID" warning because `setting_row` created a child `Ui` without an id salt. Rows now use `.id_salt(("seemd-setting-row", label))`; warning gone in the re-captured settings screenshot.
+- **Themes: common sets and bring-your-own.** New `themes.rs`: a `ThemeSpec` (nine colours) derives the full palette and syntax palette. Seven sets ship: LiltMD (default), Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub, each with light and dark variants and a pair of preview swatches in the picker. Users drop JSON files into `<data dir>/themes/` (auto-created); Settings lists them, can reload, can save the current colours as a spec file, and can open the folder in the OS file manager. `--theme-family <id>` and `--theme-family custom:<name>` drive it from the CLI. Verified in screenshots for Gruvbox dark, Solarized light, Nord dark, Catppuccin light (`docs/screenshots/theme-*.png`); 6 unit tests cover spec validation, palette derivation, on-accent contrast, custom file round-trips, invalid-file errors and family listing.
+- **Widget ids in repeated settings rows.** Adding a second "Compact" segmented option (Interface density) triggered egui's red "First use of widget ID" warning because `setting_row` created a child `Ui` without an id salt. Rows now use `.id_salt(("liltmd-setting-row", label))`; warning gone in the re-captured settings screenshot.
 
 **Regression checks after the round:** clippy `-D warnings`, fmt, 141 tests (16 app incl. 6 theme tests), release build, and all light/dark screenshots re-captured. The accessibility section of `docs/DESIGN.md` now cites the measured contrast ratios.
 
 ## Engineering bug hunt and performance review
 
-A second testing round used a new scripted-input harness (`--keys`, `--click`, plus `SEEMD_TYPE`/`SEEMD_KEYS` environment fallbacks) that injects real egui key, text and pointer events into the running binary, so multi-step interactions could be exercised and screenshotted without a human at the keyboard. What it found:
+A second testing round used a new scripted-input harness (`--keys`, `--click`, plus `LILTMD_TYPE`/`LILTMD_KEYS` environment fallbacks) that injects real egui key, text and pointer events into the running binary, so multi-step interactions could be exercised and screenshotted without a human at the keyboard. What it found:
 
 ### Bugs fixed
 
@@ -153,7 +153,7 @@ A second testing round used a new scripted-input harness (`--keys`, `--click`, p
 7. **Undoing to an empty document left a dead hint.** When the last character or whole document was undone, the inline edit closed and the empty state was a clickable-only placeholder. An empty document now always has a live synthetic edit, so typing works straight after undo/redo to empty (`x1.png`).
 8. **The slash conversion reopened the editor and then dropped it in the same frame** (the reopened edit was stored on the document while the frame held a local taken view; the slot was overwritten at the end of the frame). The slash handler now lifts the reopened edit into the frame slot.
 9. **Some minor robustness fixes from the same harness:** a block would be sent to the inline editor even when its kind is not inline-editable (guarded); `CodeEdit` outside-click closing ignores clicks before first paint; the block handle hover no longer triggers code editing; the Visual and Preview text mirrors are now `Arc<String>` so the per-frame clone is a refcount bump rather than an O(n) copy.
-10. **Math parser recursion depth.** A fuzz-style corpus in `seemd-render` showed `\frac{` nested hundreds deep or `\left(` repeated could recurse proportionally to input length. A `MAX_DEPTH` of 64 now bounds recursion; deeper input is consumed iteratively without building nodes. 200+ random token soups and deeply nested inputs are covered in tests for both math and Mermaid.
+10. **Math parser recursion depth.** A fuzz-style corpus in `liltmd-render` showed `\frac{` nested hundreds deep or `\left(` repeated could recurse proportionally to input length. A `MAX_DEPTH` of 64 now bounds recursion; deeper input is consumed iteratively without building nodes. 200+ random token soups and deeply nested inputs are covered in tests for both math and Mermaid.
 
 ### Performance review (post-fix release benchmarks)
 
@@ -186,7 +186,7 @@ The review also closed several editing gaps. Enter splits paragraphs and continu
 
 The benchmark used to report 39 samples if it finished before the last background parse. It now waits for the final revision. All six reports from `pwsh scripts/bench.ps1 -SkipBuild` contained 40 samples.
 
-For the table, we ran `target/release/seemd.exe --bench --open <file> --preset <preset>` five times per case, reversing the order each round. We used both generated files in `scripts/bench-data/` and included Source and Split on the larger file. All 40 runs exited successfully. Each reported 85 UI frames, 40 edits, and exactly 40 added bytes. Values are the median of each run's percentile in milliseconds, with the minimum and maximum in parentheses.
+For the table, we ran `target/release/liltmd.exe --bench --open <file> --preset <preset>` five times per case, reversing the order each round. We used both generated files in `scripts/bench-data/` and included Source and Split on the larger file. All 40 runs exited successfully. Each reported 85 UI frames, 40 edits, and exactly 40 added bytes. Values are the median of each run's percentile in milliseconds, with the minimum and maximum in parentheses.
 
 | Lines | Preset | UI frame p90 (ms) | Edit to accepted parse p95 (ms) |
 | ---: | --- | ---: | ---: |
@@ -201,7 +201,7 @@ For the table, we ran `target/release/seemd.exe --bench --open <file> --preset <
 
 `--bench` appends one `x` at a time and waits for each parse. The timer includes the wait for `poll_background` to accept worker results. It does not measure keystroke-to-screen latency, bursts of typing, or large pastes. Frame time covers the app's UI callback, not GPU presentation.
 
-System CPU use averaged 10.8–15.1% per round on 16 cores with 32 logical processors. In a separate 2.41 s Split run on the larger file, the main thread used 1.72 CPU seconds and `seemd-parse` used 0.22, including startup. Most CPU work was on the main thread. The counters do not explain the variation in Source latency, so these results describe this build rather than establish a speedup over the release.
+System CPU use averaged 10.8–15.1% per round on 16 cores with 32 logical processors. In a separate 2.41 s Split run on the larger file, the main thread used 1.72 CPU seconds and `liltmd-parse` used 0.22, including startup. Most CPU work was on the main thread. The counters do not explain the variation in Source latency, so these results describe this build rather than establish a speedup over the release.
 
 ## Post-release review: Preview focus and copying
 
@@ -235,12 +235,32 @@ Two bugs made the screenshots unreliable. Scripted Tab events arrived after egui
 
 The `welcome` demo also opened a document, and stale edit state closed the `slash` demo menu during layout. The first now skips document setup. Visual clears stale state before starting the second demo.
 
+## Post-release review: dialogs and recovery
+
+The preset form restored a pre-edit copy on every repaint. It now retains the edited value and requests focus only on entry. Headless tests type across frames and check that replacing a saved layout requires confirmation.
+
+**Save all** ignored write errors. A failed save now records the document ID and pending action so a retry can close the right tab or resume quitting. The regression test puts a directory at the destination file path to force a write failure. It checks that the backup survives the failure and disappears only after a successful retry.
+
+Choosing **Decide later** left a draft on disk, but opening and closing the same file could delete it without an edit. The clean tab reused the draft's recovery key. Only **Restore** should claim an existing backup. A new tab uses a separate key if the original backup still exists.
+
+The dark input border had only 2.19:1 contrast. A dedicated `input_border` token raises contrast without changing every separator. Screenshots also missed that switches had no accessible name or state. Widget tests now check the checkbox metadata that AccessKit receives.
+
+The Settings test passed alone but sometimes compared a 23.4-point heading with an 18-point expectation in parallel runs. Another test could reset the shared scale after painting. Test builds now keep scale per thread. The test checks the heading against `18.0 * 1.3` instead of reading the scale again.
+
+## Post-release review: editor interactions
+
+Visual compared the pointer's screen position with block positions in the document. Scrolling changed the gap under the pointer. The insertion line and the move now use the same gap between rendered blocks. A regression test scrolls past 60 paragraphs, checks the marker against the gap, then checks the document before and after Undo.
+
+Source used the height of a logical line for the caret highlight. On a long wrapped line, the tint covered several rows. Both Source paths now use the caret rectangle. The windowed editor also keeps the original press as the selection anchor when the pointer crosses the drag threshold.
+
+egui uses `selection.stroke` to colour selected letters. Using the caret colour gave only 3.66:1 contrast in LiltMD Light. Tests now check both the letters against the selection and the selection against the editor background in every built-in theme.
+
 ## Remaining rough edges / follow-ups
 
 - Edits across blocks or line breaks still require a full parse. On large files, Preview and Visual can lag until the worker catches up.
 - Windowed Source handles committed IME text but does not display in-progress composition or support triple-click line selection.
 - Scroll anchors now track positions inside tall blocks. Different wrapping and block heights can still cause drift between panes.
 - Mermaid layout remains approximate. Unsupported diagram types show a raw-source card. The math renderer supports a subset of LaTeX, not arbitrary macros or font families.
-- **Native dialogs, IME, drag-drop, docking gestures, external-change banners and recovery prompts** need a manual pass on each OS (the checklist in `docs/TESTING.md`); they were exercised by code paths and unit tests, not by real dialogs on all three platforms in this environment.
-- **Packaging** was built and syntax-checked on Windows only; macOS/Linux bundling and CI were not executed on those operating systems here.
+- The [manual QA checklist](TESTING.md#7-manual-qa-checklist) still needs a pass on each supported OS. Headless tests and light and dark captures cover dialog behaviour and layout, but not native file pickers, crash and relaunch, or screen reader announcements.
+- Verify the next build with the [packaging workflow](PACKAGING.md) on Windows, macOS, and Linux. The local debug build does not validate installers or file associations.
 - **New document autofocus** is tested through the Visual view (default preset). Opening a new document in the Source view requests focus on the Source `TextEdit` on its first frame; that path was verified by code review and request-focus logic, not by a dedicated `--type` screenshot (the automation helper always creates documents in the Visual view).
