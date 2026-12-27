@@ -34,6 +34,7 @@ pub struct InlineEdit {
 
 #[derive(Clone)]
 pub struct CodeEdit {
+    pub(super) layout: Option<Box<super::editor::CodeLayout>>,
     /// The last parsed version of this block while Preview trails the editor.
     pub pending_preview: crate::rich::CodeCache,
     pub top_block: usize,
@@ -586,6 +587,7 @@ pub(super) fn start_code_edit(
     };
     let buffer = text.get(content.clone()).unwrap_or("").to_string();
     *slot = Some(CodeEdit {
+        layout: None,
         pending_preview: HashMap::new(),
         top_block,
         block: block.clone(),

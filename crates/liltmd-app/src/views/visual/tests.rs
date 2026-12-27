@@ -20,6 +20,242 @@ fn open(text: &str) -> (OpenDoc, ParseService) {
 }
 
 #[test]
+#[ignore = "release timing; generate scripts/bench-data with scripts/gen_bench_docs.py first"]
+fn bench_active_code_typing() {
+    use crate::theme::{ResolvedTheme, Theme, TypographySettings};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/bench-data/bench-code.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert_eq!(text.matches("let item_").count(), 2000);
+    let theme = Theme::new(ResolvedTheme::Light);
+    let typo = TypographySettings::default();
+    for item in [3, 1995] {
+        let (mut doc, svc) = open(&text);
+        let mut sync = SyncState::default();
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut expected = text.clone();
+        let mut at = text.find(&format!("item_{item} =")).unwrap();
+        let (top, block) = doc
+            .parsed
+            .blocks
+            .iter()
+            .enumerate()
+            .find(|(_, b)| matches!(&b.kind, BlockKind::CodeBlock(cb) if cb.content.contains(&at)))
+            .unwrap();
+        let start = text.find("fn compute").unwrap();
+        let mut caret = text[start..at].chars().count();
+        super::edit_state::start_code_edit(
+            &mut doc.visual.view.code_edit,
+            top,
+            block,
+            &text,
+            doc.doc.revision(),
+            Some(caret),
+        );
+        let id = egui::Id::new(("liltmd-code-edit", start));
+        let mut samples = Vec::new();
+        for frame in 0..60 {
+            let mut input = egui::RawInput {
+                time: Some(frame as f64 / 60.0),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1050.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            if frame == 1 || frame >= 20 {
+                input.events.push(egui::Event::Text("x".into()));
+                expected.insert(at, 'x');
+                at += 1;
+                caret += 1;
+            }
+            let now = std::time::Instant::now();
+            let mut output = ctx.run_ui(input, |ui| {
+                super::view::show(ui, &theme, &typo, &mut doc, &mut sync, &svc, true, false);
+            });
+            let elapsed = now.elapsed().as_micros();
+            output.textures_delta.clear();
+            assert!(doc.doc.text() == expected, "item {item}, frame {frame}");
+            assert!(ctx.memory(|m| m.has_focus(id)));
+            let range = egui::TextEdit::load_state(&ctx, id)
+                .unwrap()
+                .cursor
+                .char_range()
+                .unwrap();
+            assert!(range.is_empty());
+            assert_eq!(range.primary.index, egui::text::CCursor::new(caret).index);
+            if frame >= 20 {
+                assert!(
+                    output.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().starts_with("fn compute") => {
+                            let rect = t
+                                .galley
+                                .pos_from_cursor(range.primary)
+                                .translate(t.pos.to_vec2());
+                            s.clip_rect.contains(rect.center())
+                        }
+                        _ => false,
+                    }),
+                    "offscreen caret at item {item}, frame {frame}"
+                );
+                samples.push(elapsed);
+            }
+        }
+        println!("typing item={item} us={samples:?}");
+    }
+}
+
+#[test]
+fn active_code_edit_limits_layout_and_propagates_comments() {
+    use super::editor::LAYOUT_BYTES;
+    use crate::theme::{ResolvedTheme, Theme, TypographySettings};
+    let text = format!("```rust\nfn old() {{}}\n{}```", "let x = 1;\n".repeat(2000));
+    let (mut doc, svc) = open(&text);
+    super::edit_state::start_code_edit(
+        &mut doc.visual.view.code_edit,
+        0,
+        &doc.parsed.blocks[0],
+        &text,
+        doc.doc.revision(),
+        Some(3),
+    );
+    let ctx = egui::Context::default();
+    crate::fonts::install(&ctx);
+    let mut sync = SyncState::default();
+    let mut frame = |doc: &mut OpenDoc, events, mode| {
+        let theme = Theme::new(mode);
+        let input = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900., 700.),
+            )),
+            ..Default::default()
+        };
+        LAYOUT_BYTES.set(0);
+        let mut out = ctx.run_ui(input, |ui| {
+            super::view::show(
+                ui,
+                &theme,
+                &TypographySettings::default(),
+                doc,
+                &mut sync,
+                &svc,
+                true,
+                false,
+            )
+        });
+        out.textures_delta.clear();
+        let galley = out
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("fn ") => Some(t.galley),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            galley.text(),
+            doc.visual.view.code_edit.as_ref().unwrap().buffer
+        );
+        galley.rows[18].visuals.mesh.vertices[0].color
+    };
+    let light = ResolvedTheme::Light;
+    let before = frame(&mut doc, vec![], light);
+    assert!(LAYOUT_BYTES.get() > 20_000);
+    assert_eq!(
+        frame(&mut doc, vec![egui::Event::Text("new_".into())], light),
+        before
+    );
+    let bytes = LAYOUT_BYTES.get();
+    assert!(
+        (1..1024).contains(&bytes),
+        "submitted {bytes} bytes for a local edit"
+    );
+    assert_eq!(
+        frame(&mut doc, vec![egui::Event::Text("/*".into())], light),
+        Theme::new(light).syntax.comment
+    );
+    assert_eq!(
+        frame(&mut doc, vec![], ResolvedTheme::Dark),
+        Theme::new(ResolvedTheme::Dark).syntax.comment
+    );
+}
+
+#[test]
+fn active_code_and_math_replace_selection_without_changing_surrounding_bytes() {
+    use crate::theme::{ResolvedTheme, Theme, TypographySettings};
+    use egui::{text::CCursor, text_selection::CCursorRange};
+    for (fence, end, count) in [("```rust", "```", 101), ("```", "```", 0), ("$$", "$$", 0)] {
+        let selected = "old\r\n\r\nβ";
+        let text = format!(
+            "{fence}\r\n{}café {selected} tail  \r\n{}{end}\r\n\r\nuntouched  \r\n",
+            "a\r\n".repeat(7),
+            "z\r\n".repeat(count)
+        );
+        let (mut doc, svc) = open(&text);
+        super::edit_state::start_code_edit(
+            &mut doc.visual.view.code_edit,
+            0,
+            &doc.parsed.blocks[0],
+            &text,
+            doc.doc.revision(),
+            Some(0),
+        );
+        let edit = doc.visual.view.code_edit.as_ref().unwrap();
+        let id = egui::Id::new(("liltmd-code-edit", edit.content.start));
+        let at = edit.buffer[..edit.buffer.find(selected).unwrap()]
+            .chars()
+            .count();
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut sync = SyncState::default();
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::view::show(
+                        ui,
+                        &Theme::new(ResolvedTheme::Light),
+                        &TypographySettings::default(),
+                        &mut doc,
+                        &mut sync,
+                        &svc,
+                        true,
+                        false,
+                    )
+                },
+            );
+            out.textures_delta.clear();
+            assert!(ctx.memory(|m| m.has_focus(id)));
+            egui::TextEdit::load_state(&ctx, id).unwrap()
+        };
+        let mut state = frame(vec![]);
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(at),
+            CCursor::new(at + selected.chars().count()),
+        )));
+        state.store(&ctx, id);
+        let range = frame(vec![egui::Event::Text("λ".into())])
+            .cursor
+            .char_range()
+            .unwrap();
+        assert!(range.is_empty());
+        assert_eq!(range.primary.index, CCursor::new(at + 1).index);
+        let expected = text.replace(selected, "λ");
+        assert_eq!(doc.doc.text(), expected);
+        doc.doc.undo().unwrap();
+        assert_eq!(doc.doc.text(), text);
+        doc.doc.redo().unwrap();
+        assert_eq!(doc.doc.text(), expected);
+    }
+}
+
+#[test]
 fn split_code_edit_reuses_preview_while_parse_is_pending() {
     use crate::theme::ResolvedTheme;
     for theme in [ResolvedTheme::Light, ResolvedTheme::Dark] {

@@ -241,7 +241,7 @@ pub fn highlight_code(code: &str, lang: &str) -> Vec<HighlightedLine> {
 
 /// Consume consecutive physical lines of one block, retaining multiline syntax
 /// context across batches. Start a new highlighter if the prefix changes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeHighlighter {
     state: Option<ParseState>,
     stack: ScopeStack,
@@ -302,6 +302,17 @@ mod tests {
             .iter()
             .flat_map(|l| l.iter().map(|s| (s.text.clone(), s.kind)))
             .collect()
+    }
+
+    #[test]
+    fn checkpoints_distinguish_open_comments_from_local_renames() {
+        let mut a = CodeHighlighter::new("rust");
+        let mut b = a.clone();
+        a.line("let foo = 1;");
+        b.line("let bar = 1;");
+        assert_eq!(a, b);
+        b.line("/*");
+        assert_ne!(a, b);
     }
 
     #[test]

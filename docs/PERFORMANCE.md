@@ -137,7 +137,27 @@ Code cards highlight through the visible rows in batches of 64 lines. The render
 
 ### 3.5 Editing with Preview open
 
-`split_code_edit_reuses_preview_while_parse_is_pending` types inside a 2,000-line Rust block and delays applying the background parse result. Before the fix, Preview rebuilt the unchanged card's styled text on all three subsequent frames. After the fix, it rebuilt it on none of those frames in either theme. This test counts Preview layout jobs, not keystroke latency. The active editor still lays out the full buffer.
+`split_code_edit_reuses_preview_while_parse_is_pending` types inside a 2,000-line Rust block and delays applying the background parse result. Before the fix, Preview rebuilt the unchanged card's styled text on all three subsequent frames. After the fix, it rebuilt it on none of those frames in either theme. This test counts Preview layout jobs, not keystroke latency.
+
+### 3.6 Typing inside a large code block
+
+`bench_active_code_typing` sends one `x` per timed frame to the focused Visual editor in `bench-code.md`. It checks the entire document, focus and collapsed caret after each frame. Each timed edit must also leave the caret visible. The timer covers `egui::Context::run_ui` for Visual alone, including the document update. It excludes validation, opening the file, Preview, GPU rendering and display latency.
+
+```powershell
+python scripts/gen_bench_docs.py scripts/bench-data
+cargo test --locked --release -p liltmd-app bench_active_code_typing -- --ignored --nocapture
+```
+
+Each run prints 40 samples in microseconds per position after 20 warm-up frames. For the baseline, add just the timing test to `48b6be5`. Alternate baseline and candidate five times. Compute the median and nearest-rank p95 per run, then take the median of each across runs. Parentheses show the range of run medians. Both sets ran on Windows with a Ryzen 9 7950X, a 1050 x 700 viewport and the light theme.
+
+| Set and insertion point | Baseline p50 (ms) | Cached p50 (ms) | Baseline p95 (ms) | Cached p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| First, `item_3` | 14.38 (9.50-14.85) | 2.58 (2.49-2.62) | 17.13 | 2.92 |
+| First, `item_1995` | 19.07 (17.97-21.33) | 2.97 (2.93-3.05) | 22.89 | 3.19 |
+| Repeat, `item_3` | 8.01 (7.75-14.71) | 1.44 (1.43-1.50) | 8.46 | 1.53 |
+| Repeat, `item_1995` | 11.70 (11.65-12.72) | 1.71 (1.70-3.05) | 12.63 | 1.82 |
+
+Absolute times varied, but the slowest cached run median beat the fastest baseline median at both positions. The editor reuses eight-line layouts when the text and incoming syntax state match. It still scans the buffer and joins all rows for one `TextEdit`. Adding a newline can shift later batches, and opening a multiline comment can change highlighting through the viewport. These timings cover local identifier edits, not those cases.
 
 ## 4. What was done to get there
 

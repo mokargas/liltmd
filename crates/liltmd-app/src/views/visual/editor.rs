@@ -6,6 +6,7 @@ use eframe::egui::{
     Stroke, TextFormat, Ui, Vec2,
 };
 use liltmd_core::edit as edit_ops;
+use liltmd_core::highlight::CodeHighlighter;
 use liltmd_core::markdown::{Block, BlockKind, ParsedDoc};
 
 use crate::doc::{OpenDoc, ParseService};
@@ -282,6 +283,118 @@ pub(super) fn format_link_inline(edit: &mut InlineEdit) -> bool {
     true
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LAYOUT_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn layout_code_job(ui: &Ui, job: LayoutJob) -> Arc<egui::Galley> {
+    #[cfg(test)]
+    LAYOUT_BYTES.set(LAYOUT_BYTES.get() + job.text.len());
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+#[derive(Clone)]
+struct CodeBatch {
+    before: Option<Arc<CodeHighlighter>>,
+    after: Option<Arc<CodeHighlighter>>,
+    galley: Arc<egui::Galley>,
+}
+
+#[derive(Clone)]
+pub(super) struct CodeLayout {
+    probe: Arc<egui::Galley>,
+    width: f32,
+    syntax: crate::theme::SyntaxPalette,
+    lang: String,
+    batches: Vec<CodeBatch>,
+}
+
+impl CodeLayout {
+    fn layout(&mut self, ui: &Ui, text: &str, format: TextFormat) -> Arc<egui::Galley> {
+        const LINES: usize = 8;
+        let mut state = Some(Arc::new(CodeHighlighter::new(&self.lang)));
+        let mut galleys = Vec::with_capacity(self.batches.len());
+        let mut start = 0;
+        let mut y = ui.cursor().min.y;
+        // concat restores one LF between galleys. Leave CRs and empty rows in place.
+        let ends = text
+            .match_indices('\n')
+            .map(|(i, _)| i)
+            .skip(LINES - 1)
+            .step_by(LINES)
+            .chain(std::iter::once(text.len()));
+        for (i, end) in ends.enumerate() {
+            let part = &text[start..end];
+            start = end + 1;
+            // Keep previously highlighted rows when scrolling back up.
+            let cached = self.batches.get(i);
+            if y > ui.clip_rect().bottom()
+                && !cached.is_some_and(|b| {
+                    b.before.is_some() && b.before == state && b.galley.text() == part
+                })
+            {
+                state = None;
+            }
+            // A multiline token can change the colour of otherwise identical text.
+            if !cached.is_some_and(|b| b.galley.text() == part && b.before == state) {
+                let mut job = LayoutJob::default();
+                job.wrap.max_width = self.width;
+                let mut after = state.as_deref().cloned();
+                if let Some(h) = &mut after {
+                    for (line_no, line) in part.split('\n').enumerate() {
+                        if line_no > 0 {
+                            job.append("\n", 0., format.clone());
+                        }
+                        for span in h.line(line) {
+                            job.append(
+                                &span.text,
+                                0.,
+                                TextFormat {
+                                    color: self.syntax.color(span.kind),
+                                    ..format.clone()
+                                },
+                            );
+                        }
+                        if line.ends_with('\r') {
+                            job.append("\r", 0., format.clone());
+                        }
+                    }
+                }
+                if job.text.is_empty() {
+                    job.append(part, 0., format.clone());
+                }
+                debug_assert_eq!(job.text, part);
+                let batch = CodeBatch {
+                    before: state,
+                    after: after.map(Arc::new),
+                    galley: layout_code_job(ui, job),
+                };
+                if i == self.batches.len() {
+                    self.batches.push(batch);
+                } else {
+                    self.batches[i] = batch;
+                }
+            }
+            let batch = &self.batches[i];
+            state = batch.after.clone();
+            y += batch.galley.size().y;
+            galleys.push(batch.galley.clone());
+        }
+        self.batches.truncate(galleys.len());
+        // TextEdit needs one literal buffer for cursor navigation and selection.
+        // The child row meshes already carry the syntax colours.
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = self.width;
+        job.append(text, 0., format);
+        Arc::new(egui::Galley::concat(
+            Arc::new(job),
+            &galleys,
+            ui.pixels_per_point(),
+        ))
+    }
+}
+
 pub(super) fn render_code_editor(
     ui: &mut Ui,
     theme: &Theme,
@@ -328,6 +441,32 @@ pub(super) fn render_code_editor(
             line_height: Some(mono_size * 1.58),
             ..Default::default()
         };
+        if !is_math && text.match_indices('\n').nth(63).is_some() {
+            let plain = format(p.text_primary);
+            // As in rich::render_code_card, a font-cache miss invalidates atlas UVs.
+            let probe = ui
+                .painter()
+                .layout_no_wrap(" ".into(), plain.font_id.clone(), plain.color);
+            if edit.layout.as_ref().is_some_and(|layout| {
+                !Arc::ptr_eq(&layout.probe, &probe)
+                    || layout.width != wrap_width
+                    || layout.syntax != theme.syntax
+                    || layout.lang != lang
+            }) {
+                edit.layout = None;
+            }
+            let layout = edit.layout.get_or_insert_with(|| {
+                Box::new(CodeLayout {
+                    probe,
+                    width: wrap_width,
+                    syntax: theme.syntax,
+                    lang: lang.clone(),
+                    batches: Vec::new(),
+                })
+            });
+            return layout.layout(ui, text, plain);
+        }
+        edit.layout = None;
         // TextEdit cursor indices refer to the literal buffer, including blank lines.
         let mut cursor = 0;
         if !is_math {
@@ -344,7 +483,7 @@ pub(super) fn render_code_editor(
         if cursor < text.len() || text.is_empty() {
             job.append(&text[cursor..], 0.0, format(p.text_primary));
         }
-        ui.fonts_mut(|f| f.layout_job(job))
+        layout_code_job(ui, job)
     };
     let inner = egui::Frame::new()
         .fill(p.code_bg)

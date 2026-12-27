@@ -271,6 +271,8 @@ Opening screenshots missed a caret bug. Clicking near the top of the 2,000-line 
 
 While a background parse was pending, Visual and Preview used the same byte offset to cache two versions of a code block. Each pane replaced the other's highlighting every frame. Preview now uses a separate cache for the older version of the active block. The panes share the cache again when their revisions match. The split-view test checks both rendered versions and types again after Preview catches up.
 
+The trailing-paragraph benchmark missed a cost inside the active code editor. Even with egui's paragraph cache, a local edit near the bottom of the Rust fixture built 30,020 style sections twice. For blocks with at least 64 line breaks, Visual now caches eight-line layouts separately from Preview. Comparing the incoming parser state and scope stack prevents an edit such as `/*` from leaving stale colors below it. The [typing benchmark](PERFORMANCE.md#36-typing-inside-a-large-code-block) checks the document and caret on every edit.
+
 The benchmark runner could print a previous report when a run exited without writing a new one. It now requests a unique file for each run and checks the work counts before publishing the report.
 
 ## Remaining rough edges / follow-ups
