@@ -8,7 +8,7 @@
 #   bash packaging/macos/bundle.sh --no-dmg   # skip the .dmg (hdiutil not available / CI without it)
 #
 # Environment:
-#   LILTMD_VERSION           version string (default 0.1.0)
+#   LILTMD_VERSION           version string (default 0.2.0)
 #   CODESIGN_IDENTITY       "Developer ID Application: ..." for a real signature;
 #                           default is an ad-hoc signature (-) so the app runs locally.
 #                           For distribution, also notarize with:
@@ -16,11 +16,11 @@
 #
 # Outputs:
 #   dist/LiltMD.app
-#   dist/liltmd-0.1.0-macos-<arch>.zip
-#   dist/liltmd-0.1.0-macos-<arch>.dmg          (when hdiutil is available)
+#   dist/liltmd-0.2.0-macos-<arch>.zip
+#   dist/liltmd-0.2.0-macos-<arch>.dmg          (when hdiutil is available)
 set -euo pipefail
 
-VERSION="${LILTMD_VERSION:-0.1.0}"
+VERSION="${LILTMD_VERSION:-0.2.0}"
 APP_NAME="LiltMD"
 BIN_NAME="liltmd"
 BUNDLE_ID="dev.liltmd.LiltMD"
@@ -100,7 +100,7 @@ if [[ -x /usr/libexec/PlistBuddy ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${CONTENTS_DIR}/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "${CONTENTS_DIR}/Info.plist"
 else
-  sed -i.bak -e "s|<string>0\.1\.0</string>|<string>${VERSION}</string>|g" "${CONTENTS_DIR}/Info.plist"
+  sed -i.bak -e "s|<string>0\.2\.0</string>|<string>${VERSION}</string>|g" "${CONTENTS_DIR}/Info.plist"
   rm -f "${CONTENTS_DIR}/Info.plist.bak"
 fi
 

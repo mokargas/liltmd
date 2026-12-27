@@ -275,6 +275,12 @@ The trailing-paragraph benchmark missed a cost inside the active code editor. Ev
 
 The benchmark runner could print a previous report when a run exited without writing a new one. It now requests a unique file for each run and checks the work counts before publishing the report.
 
+## Releasing under a new name
+
+Seemd 0.1.0 restores Markdown associations on uninstall even if another app has taken over. LiltMD skips the association task when Seemd has a backup in the same registry hive. Repairs preserve the original handler, and uninstall checks that the extension still points to LiltMD before restoring it.
+
+Two CI runs stopped on punctuation in a Rust doc comment before packaging began. The local Rust checks missed it. Before tagging, run the public-copy check from `ci.yml`, extract the notes with `python scripts/release_notes.py <version>` and check the version of the executable inside the portable ZIP. CI passes the Cargo version to packaging scripts, so a successful CI build alone cannot catch stale local defaults.
+
 ## Remaining rough edges / follow-ups
 
 - Edits across blocks or changes to fence structure can still require a full parse. On large files, Preview and Visual can lag until the worker catches up.

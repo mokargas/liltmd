@@ -37,13 +37,13 @@ python -B -c "from scripts.make_icon import verify_outputs; print(*verify_output
 - **Extensions `.md`, `.markdown`, `.mdown`, `.mkd`**: default value → `LiltMD.Markdown`, `Content Type` → `text/markdown`, `OpenWithProgids\LiltMD.Markdown` entry.
 - **`Applications\liltmd.exe`**: `FriendlyAppName`, `ApplicationCompany`, `DefaultIcon`, `shell\open\command`, and `SupportedTypes` for the four extensions, so LiltMD appears in Explorer's "Open with" list even before any default is chosen.
 - **Default Apps registration**: `Software\LiltMD\Capabilities` (`ApplicationName`, `ApplicationDescription`, `ApplicationIcon`, `FileAssociations` for the four extensions) plus `Software\RegisteredApplications` value `LiltMD = SOFTWARE\LiltMD\Capabilities`, so LiltMD is listed under Settings → Apps → Default apps.
-- **Associations are an explicit task** ("Associate Markdown files…", pre-checked on first install).
+- **Associations are an explicit task**, checked on first install. Setup hides this task if `Software\Seemd\AssociationBackup` exists in the target hive. Uninstall Seemd first to use the task.
 
 **Registry root and uninstall safety**
 
 - Class entries are written with `Root: HKA; Subkey: "Software\Classes\..."` and capabilities with `Root: HKA; Subkey: "Software\..."`, not with `HKCR`. `HKA` deterministically maps to `HKLM` in all-users mode and `HKCU` in per-user mode. Writing to `HKCR` was tried first and rejected: the `HKCR` merged view sends a write to the hive where the key already exists (for example a user's existing `HKCU\Software\Classes\.md`), which made an admin-mode install split keys across both hives and broke uninstall restoration.
-- `[Code]` backs up each extension's previous default value and `Content Type` (including "did not exist") under `Software\LiltMD\AssociationBackup\<ext>` in the same hive before our values are written, and restores them on uninstall (`CurUninstallStepChanged(usPostUninstall)`). Uninstall also removes `OpenWithProgids` entries, any extension keys that existed only because of LiltMD, `Software\LiltMD`, and the ProgID / Applications keys, so removing LiltMD leaves the machine's prior associations intact.
-- File registration is created only when the association task is selected; uninstalling without it is a no-op for associations.
+- Setup backs up each extension's default and `Content Type` under `Software\LiltMD\AssociationBackup\<ext>` in the target hive. Repairing an installation that still owns the extension keeps the original backup. Uninstall restores the previous handler only if the extension still points to LiltMD, and restores the content type only if it still reads `text/markdown`.
+- Skipping the task leaves extension defaults alone. LiltMD still appears in Open with and Default apps.
 
 ### 2.2 Build script (`packaging/windows/build-installer.ps1`)
 
@@ -90,7 +90,7 @@ Verified here: `bash -n` syntax check and a run in Git Bash against the release 
 - **`.deb`** (when `dpkg-deb` is available; it is present on Ubuntu CI images): `dist/liltmd_<ver>_<amd64|arm64>.deb` built with `dpkg-deb --root-owner-group`. Installs `/usr/bin/liltmd`, the desktop entry, metainfo, all icon sizes and docs; `DEBIAN/control` declares `Section: editors`, dependencies on `libc6 (>= 2.31)`, `libgcc-s1`, `libfontconfig1`, `libgtk-3-0`, `libwayland-client0`, `libxcb1`, `libxkbcommon0` and `Recommends: xdg-utils`; `postinst`/`postrm` refresh the desktop database and icon cache.
 - **AppImage** (only when `appimagetool` is already on `PATH`; never downloaded): `AppDir` with `AppRun`, top-level `liltmd.desktop`/`liltmd.png`, the shared tree and metainfo, packaged as `dist/liltmd-<ver>-linux-<arch>.AppImage`.
 - `liltmd.desktop`: `Exec=liltmd %F`, `TryExec=liltmd`, `MimeType=text/markdown;text/x-markdown;`, `StartupWMClass=dev.liltmd.LiltMD` (matches the viewport `app_id` set in `main.rs`), text-editor categories/keywords.
-- `dev.liltmd.LiltMD.metainfo.xml`: AppStream metadata (id `dev.liltmd.LiltMD`, MIT project license, launchable `liltmd.desktop`, description, 0.1.0 release). It is bundled in the tarball, `.deb` and AppImage; it is not submitted to Flathub or a distro repository.
+- `dev.liltmd.LiltMD.metainfo.xml`: AppStream metadata (id `dev.liltmd.LiltMD`, MIT project license, launchable `liltmd.desktop`, description and release history). It is bundled in the tarball, `.deb` and AppImage; it is not submitted to Flathub or a distro repository.
 
 Verified here: `bash -n`, a run in Git Bash producing the tarball and staging tree (all icon sizes, desktop file, metainfo present), and a run with a shimmed `dpkg-deb` to validate `DEBIAN/control`, maintainer scripts and package layout. Not executed with real `dpkg-deb`, `desktop-file-validate`, `appstreamcli`, `appimagetool` or on a Linux desktop in this environment; CI `ubuntu-22.04` runs the real `dpkg-deb`.
 
@@ -113,7 +113,7 @@ pwsh packaging/windows/build-installer.ps1 -InstallInno
 
 # macOS
 cargo build --release -p liltmd-app
-LILTMD_VERSION=0.1.0 bash packaging/macos/bundle.sh
+LILTMD_VERSION=0.2.0 bash packaging/macos/bundle.sh
 # optional: CODESIGN_IDENTITY="Developer ID Application: …" for a real signature
 
 # Linux

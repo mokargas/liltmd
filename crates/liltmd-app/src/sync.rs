@@ -379,8 +379,8 @@ fn anchor_for_byte_scan(
 
 /// Convert an anchor back to a UTF-8-safe byte offset in `text`. Fractional
 /// anchors interpolate within the block's line/column span so Source can
-/// scroll to the matching line—and to the matching wrapped line inside a
-/// single long paragraph. Exact anchors (fraction `0.0`) keep their byte.
+/// scroll to the matching line, even within a long wrapped paragraph.
+/// Exact anchors (fraction `0.0`) keep their byte.
 pub fn byte_for_anchor(parsed: &ParsedDoc, text: &str, anchor: ScrollAnchor) -> usize {
     let anchor = ScrollAnchor::new(anchor.byte, anchor.fraction);
     let requested = liltmd_core::text::clamp_offset(text, anchor.byte);

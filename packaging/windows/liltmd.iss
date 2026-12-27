@@ -1,12 +1,12 @@
 ; LiltMD - Inno Setup installer script
-; Build with:  ISCC.exe /DLiltMDVersion=0.1.0 packaging\windows\liltmd.iss
+; Build with:  ISCC.exe /DLiltMDVersion=0.2.0 packaging\windows\liltmd.iss
 ; Or via:      pwsh packaging\windows\build-installer.ps1
 ;
 ; Paths in this script are relative to this file's directory
 ; (packaging\windows\), so it can be compiled from any working directory.
 
 #ifndef LiltMDVersion
-#define LiltMDVersion "0.1.0"
+#define LiltMDVersion "0.2.0"
 #endif
 #define LiltMDPublisher "LiltMD Contributors"
 #define LiltMDUrl "https://github.com/mokargas/liltmd"
@@ -58,7 +58,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "associate"; Description: "Associate Markdown files (.md, .markdown, .mdown, .mkd) with LiltMD"; GroupDescription: "File associations:"; Flags: checkedonce
+Name: "associate"; Description: "Associate Markdown files (.md, .markdown, .mdown, .mkd) with LiltMD"; GroupDescription: "File associations:"; Flags: checkedonce; Check: CanAssociate
 
 [Files]
 Source: "..\..\target\release\{#LiltMDExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -133,9 +133,7 @@ Root: HKA; Subkey: "SOFTWARE\RegisteredApplications"; ValueType: string; ValueNa
 // File-association safety: before our extension defaults are written, remember
 // the previous default value and "Content Type" of each extension (under the
 // same HKLM/HKCU classes root that the [Registry] entries target for this
-// install mode). On uninstall the previous values are put back, so removing
-// LiltMD restores whatever handler the user had before instead of leaving the
-// extensions unassociated.
+// install mode). Restore only while LiltMD still owns the association.
 function ExtAt(Index: Integer): String;
 begin
   case Index of
@@ -154,6 +152,12 @@ begin
     Result := HKEY_CURRENT_USER;
 end;
 
+function CanAssociate(): Boolean;
+begin
+  // Seemd 0.1.0 restores its backups unconditionally on uninstall.
+  Result := not RegKeyExists(AssocRoot(), 'Software\Seemd\AssociationBackup');
+end;
+
 function ExtBackupKey(const Ext: String): String;
 begin
   Result := 'Software\LiltMD\AssociationBackup\' + Copy(Ext, 2, MaxInt);
@@ -169,6 +173,9 @@ begin
   Backup := ExtBackupKey(Ext);
   if RegQueryStringValue(Root, Key, '', Value) then
   begin
+    // A repair must not replace the original backup with our own ProgID.
+    if CompareText(Value, '{#LiltMDProgId}') = 0 then
+      Exit;
     RegWriteStringValue(Root, Backup, 'HasDefault', '1');
     RegWriteStringValue(Root, Backup, 'Default', Value);
   end
@@ -186,29 +193,34 @@ end;
 procedure RestoreExtension(const Ext: String);
 var
   Root: Integer;
-  Key, Backup, Value: String;
+  Key, Backup, Value, Current: String;
 begin
   Root := AssocRoot();
   Key := 'Software\Classes\' + Ext;
   Backup := ExtBackupKey(Ext);
   if not RegQueryStringValue(Root, Backup, 'HasDefault', Value) then
     Exit;
-  if Value = '1' then
-  begin
-    if RegQueryStringValue(Root, Backup, 'Default', Value) then
-      RegWriteStringValue(Root, Key, '', Value);
-  end
-  else
-    RegDeleteValue(Root, Key, '');
-  if RegQueryStringValue(Root, Backup, 'HasType', Value) then
+  if RegQueryStringValue(Root, Key, '', Current) and
+     (CompareText(Current, '{#LiltMDProgId}') = 0) then
   begin
     if Value = '1' then
     begin
-      if RegQueryStringValue(Root, Backup, 'Type', Value) then
-        RegWriteStringValue(Root, Key, 'Content Type', Value);
+      if RegQueryStringValue(Root, Backup, 'Default', Value) then
+        RegWriteStringValue(Root, Key, '', Value);
     end
     else
-      RegDeleteValue(Root, Key, 'Content Type');
+      RegDeleteValue(Root, Key, '');
+    if RegQueryStringValue(Root, Key, 'Content Type', Current) and
+       (Current = 'text/markdown') and RegQueryStringValue(Root, Backup, 'HasType', Value) then
+    begin
+      if Value = '1' then
+      begin
+        if RegQueryStringValue(Root, Backup, 'Type', Value) then
+          RegWriteStringValue(Root, Key, 'Content Type', Value);
+      end
+      else
+        RegDeleteValue(Root, Key, 'Content Type');
+    end;
   end;
   // Drop the backup record and any keys that are now completely empty.
   RegDeleteValue(Root, Backup, 'HasDefault');

@@ -12,7 +12,9 @@ No Electron, no Tauri, no WebView, no browser engine.
 
 [Download the latest release](https://github.com/mokargas/liltmd/releases/latest) | [Changelog](CHANGELOG.md)
 
-Version 0.1.0 shipped as **Seemd**. Its downloads still use that name. Close the old app before starting LiltMD so the two versions don't write to the same profile. LiltMD reuses the old profile in place unless a `liltmd` profile already exists. Set `LILTMD_DATA_DIR` to choose a separate folder.
+**Upgrading from Seemd 0.1.0?** Save your work and close Seemd before opening LiltMD. LiltMD reuses the old settings, themes and recovery drafts in place unless a `liltmd` profile already exists. Set `LILTMD_DATA_DIR` to use a separate folder.
+
+On Windows, the apps install separately. Uninstall Seemd first if you want the LiltMD installer to associate Markdown files. If Seemd still has a file association backup, the installer skips that option. You can choose LiltMD under **Settings > Apps > Default apps** instead.
 
 <p align="center">
   <img src="docs/screenshots/light-visual.png" alt="LiltMD light theme: visual editor with outline sidebar" width="49%">
@@ -123,9 +125,9 @@ scripts/          Icon generator and benchmark helper scripts.
 
 ## Packaging
 
-- **Windows:** `packaging/windows/build-installer.ps1` always builds the portable zip and, when Inno Setup 6 (`ISCC.exe`) is available (or `-InstallInno` is passed to fetch it), compiles `liltmd.iss` into `liltmd-0.1.0-windows-x64-setup.exe`. The installer supports all-users or per-user (`/CURRENTUSER`) installation, Start Menu/Desktop shortcuts, and registers LiltMD as a complete Markdown handler: ProgID `LiltMD.Markdown` with icon and `"%1"` open command for `.md`, `.markdown`, `.mdown` and `.mkd`, `Applications\liltmd.exe` + `SupportedTypes` for the Explorer "Open with" list, and `RegisteredApplications`/`Capabilities` so LiltMD appears under Windows Default Apps. The previous handler for each extension is backed up and restored on uninstall.
+- **Windows:** `packaging/windows/build-installer.ps1` builds the portable ZIP. With Inno Setup 6 installed (or `-InstallInno`), it also builds `liltmd-0.2.0-windows-x64-setup.exe`. Install for all users or just the current user (`/CURRENTUSER`). The installer registers LiltMD for Open with and Default apps. On uninstall, it restores the previous handler only for extensions that still point to LiltMD.
 - **macOS:** `bash packaging/macos/bundle.sh` produces `dist/LiltMD.app` (Info.plist with a `net.daringfireball.markdown` UTI and Editor document type, `.icns`, docs), a zip and a drag-to-Applications `.dmg` (`hdiutil`). Ad-hoc signing by default; set `CODESIGN_IDENTITY` and notarize for distribution.
-- **Linux:** `bash packaging/linux/package.sh` produces `dist/liltmd-0.1.0-linux-x64.tar.gz`, a Debian/Ubuntu `.deb` (`dpkg-deb`, with `.desktop` entry, AppStream metainfo, all icon sizes and maintainer scripts) and an AppImage when `appimagetool` is on `PATH`.
+- **Linux:** `bash packaging/linux/package.sh` produces `dist/liltmd-0.2.0-linux-x64.tar.gz`, a Debian/Ubuntu `.deb` with `dpkg-deb` and an AppImage when `appimagetool` is on `PATH`.
 - **CI:** `.github/workflows/ci.yml` runs formatting, Clippy with `-D warnings`, the full test suite, a release build and per-OS packaging on Windows, macOS and Linux, uploading artifacts.
 
 See [docs/PACKAGING.md](docs/PACKAGING.md) for installer contents, registry/UTI details, what was verified on this machine and [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) for exact build instructions.
