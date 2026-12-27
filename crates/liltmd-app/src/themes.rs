@@ -52,7 +52,7 @@ impl Default for ThemeSpec {
             bg_elevated: "#FFFFFF".into(),
             text: "#26231F".into(),
             muted: "#564F46".into(),
-            accent: "#AB4C28".into(),
+            accent: "#559271".into(),
             border: "#E0DACE".into(),
             code_bg: "#F3F0E9".into(),
         }
@@ -453,7 +453,7 @@ pub fn family_swatches(family: &str, custom: &[ThemeSpec]) -> (Color32, Color32,
             } else {
                 ResolvedTheme::Light
             });
-            return (p.bg_editor, p.accent);
+            return (p.bg_editor, p.accent_fill);
         }
         let custom_spec = custom
             .iter()
@@ -486,7 +486,7 @@ pub fn family_swatches(family: &str, custom: &[ThemeSpec]) -> (Color32, Color32,
                 } else {
                     ResolvedTheme::Light
                 });
-                (p.bg_editor, p.accent)
+                (p.bg_editor, p.accent_fill)
             }
         }
     };
@@ -598,15 +598,24 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 }
 
 // Preserve the theme hue, moving toward black or white only as far as needed.
-fn readable(mut color: Color32, ink: Color32, surfaces: &[Color32]) -> Color32 {
+fn readable_at_least(
+    mut color: Color32,
+    ink: Color32,
+    surfaces: &[Color32],
+    min_ratio: f32,
+) -> Color32 {
     let start = color;
     for step in 1..=20 {
-        if surfaces.iter().all(|&bg| contrast(color, bg) >= 4.5) {
+        if surfaces.iter().all(|&bg| contrast(color, bg) >= min_ratio) {
             break;
         }
         color = mix(start, ink, step as f32 / 20.0);
     }
     color
+}
+
+fn readable(color: Color32, ink: Color32, surfaces: &[Color32]) -> Color32 {
+    readable_at_least(color, ink, surfaces, 4.5)
 }
 
 /// Derive the full semantic palette from a `ThemeSpec`.
@@ -681,7 +690,18 @@ pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
         &[bg_panel, bg_editor, bg_elevated, accent_soft],
     );
     let bg_selected = mix(bg_editor, accent, if d { 0.18 } else { 0.13 });
-    let selection = mix(bg_editor, accent, if d { 0.32 } else { 0.26 });
+    let selection = readable_at_least(mix(bg_editor, accent, 0.65), strong, &[bg_editor], 3.0);
+    let selection_ink = if contrast(WHITE, selection) >= 4.5 {
+        WHITE
+    } else {
+        BLACK
+    };
+    let border_strong = mix(border, text, if d { 0.18 } else { 0.24 });
+    let input_border = if d {
+        readable_at_least(border_strong, strong, &[bg_elevated, bg_editor], 3.0)
+    } else {
+        border_strong
+    };
 
     Palette {
         is_dark: d,
@@ -700,15 +720,17 @@ pub fn palette_from_spec(spec: &ThemeSpec) -> Palette {
         text_on_accent,
         text_on_danger: fallback.text_on_danger,
         border_subtle: border,
-        border_strong: mix(border, text, if d { 0.18 } else { 0.24 }),
+        border_strong,
+        input_border,
         accent,
+        accent_fill: accent,
         accent_hover,
         accent_pressed,
         accent_soft,
         accent_text,
         link: accent_text,
         selection,
-        selection_text: text,
+        selection_text: readable(text, selection_ink, &[selection]),
         caret: accent,
         code_bg,
         code_border: border,
@@ -756,12 +778,53 @@ mod tests {
     }
 
     #[test]
+    fn dark_input_borders_meet_three_to_one_for_builtin_and_custom_themes() {
+        for family in BUILTIN_FAMILIES {
+            let p = build_family_theme(ResolvedTheme::Dark, family.id, &[]).palette;
+            for surface in [p.bg_elevated, p.bg_editor] {
+                let ratio = contrast(p.input_border, surface);
+                assert!(ratio >= 3.0, "{} {surface:?}: {ratio}:1", family.id);
+            }
+        }
+        let custom = spec(
+            "Dim", true, "#101010", "#151515", "#181818", "#202020", "#E0E0E0", "#909090",
+            "#E08060", "#1A1A1A", "#0C0C0C",
+        );
+        let p = palette_from_spec(&custom);
+        for surface in [p.bg_elevated, p.bg_editor] {
+            let ratio = contrast(p.input_border, surface);
+            assert!(ratio >= 3.0, "custom dark {surface:?}: {ratio}:1");
+        }
+    }
+
+    #[test]
+    fn selection_contrast_in_builtin_themes() {
+        let ctx = eframe::egui::Context::default();
+        for family in BUILTIN_FAMILIES {
+            for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
+                let theme = build_family_theme(mode, family.id, &[]);
+                theme.apply_global(&ctx, &Default::default());
+                for v in [&ctx.global_style().visuals, &theme.editor_visuals()] {
+                    let fill = v.selection.bg_fill;
+                    let text = contrast(v.selection.stroke.color, fill);
+                    let highlight = contrast(fill, theme.palette.bg_editor);
+                    assert!(
+                        text >= 4.5 && highlight >= 3.0,
+                        "{} {mode:?}: text {text}:1, highlight {highlight}:1",
+                        family.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn primary_button_contrast_meets_aa_in_all_builtin_states() {
         for family in BUILTIN_FAMILIES {
             for mode in [ResolvedTheme::Light, ResolvedTheme::Dark] {
                 let p = build_family_theme(mode, family.id, &[]).palette;
                 let fg = luminance(p.text_on_accent) + 0.05;
-                for fill in [p.accent, p.accent_hover, p.accent_pressed] {
+                for fill in [p.accent, p.accent_fill, p.accent_hover, p.accent_pressed] {
                     let bg = luminance(fill) + 0.05;
                     let ratio = fg.max(bg) / fg.min(bg);
                     assert!(ratio >= 4.5, "{} {mode:?} {fill:?}: {ratio}:1", family.id);

@@ -1,17 +1,17 @@
-# Seemd Design System
+# LiltMD Design System
 
-Seemd takes its visual cues from a paper notebook. It uses Spectral for long-form text, compact Fira Sans for controls, and a custom icon set. Fine rules separate the warm, neutral panels. A single persimmon accent draws attention to active controls and links.
+LiltMD takes its visual cues from a paper notebook. It uses Spectral for long-form text, compact Fira Sans for controls, and a custom icon set. Fine rules separate the warm, neutral panels. Sage green draws attention to active controls and links.
 
 ## 1. Principles
 
 1. **Keep the document in view.** Compact toolbars leave room for the text. The document uses `bg_editor` to separate it from the surrounding panels.
-2. **Warm neutrals, one accent.** The Seemd theme pairs warm greys with persimmon (`#AB4C28` light, `#E08A5F` dark). Variants of the accent mark active controls, links, the caret, list bullets, and focus.
+2. **Warm neutrals, one accent.** Primary buttons pair pastel green with dark ink. In light mode, thin marks and links use deeper greens so they stand out against the paper.
 3. **Typography does the hierarchy.** Spectral (serif) is the default document body; headings are the same face at larger sizes and weight rather than colour or boxes. Fira Sans is the interface voice; IBM Plex Mono is code and source.
 4. **Contextual over persistent.** Editing controls appear when relevant: the floating toolbar only for a selection, the table toolbar only while a cell is active, block handles on hover, the slash menu on `/`.
 5. **Flat and precise.** No gradients, no glassmorphism, no heavy shadows inside the page. Elevation exists only for things that float above the page (menus, toasts, tooltips, the floating toolbar, windows): a soft warm shadow and a 1 px border. Corner radii are small (3–10 px); pills only for chips.
-6. **Both themes designed, not inverted.** Light is warm white paper with stone chrome and cocoa ink. Dark is espresso/charcoal with cream text, slightly warmed accent and deeper, quieter surfaces; borders are warm and low-contrast rather than grey-on-black lines.
+6. **Both themes designed, not inverted.** Light is warm white paper with stone chrome and cocoa ink. Dark pairs espresso and charcoal surfaces with cream text, pale sage accents and warm, low-contrast borders.
 
-## 2. Colour tokens (`seemd-app/src/theme.rs`)
+## 2. Colour tokens (`liltmd-app/src/theme.rs`)
 
 Every colour in the UI comes from `Palette` (light/dark) or `SyntaxPalette`. Views do not hard-code colours.
 
@@ -24,26 +24,28 @@ Every colour in the UI comes from `Palette` (light/dark) or `SyntaxPalette`. Vie
 | `bg_subtle` | `#F4F1EA` | `#272421` | Front matter card, stepper values, table header fallback |
 | `bg_hover` | `#E7E1D5` | `#2E2A26` | Hover fills |
 | `bg_active` | `#D9D2C3` | `#39342E` | Pressed fills |
-| `bg_selected` | `#F1E5DA` | `#3B2E26` | Active outline row, selected table cell, active slash item |
+| `bg_selected` | `#DAF2E3` | `#203328` | Active outline row, selected table cell, active slash item |
 | `text_primary` | `#26231F` | `#ECE6DB` | Body text, active labels |
 | `text_secondary` | `#564F46` | `#A79F93` | Icons, secondary labels, quotes (7.2:1 on panel in light) |
 | `text_tertiary` | `#6F685C` | `#999185` | Section labels, metadata, markers, hints |
 | `text_disabled` | `#A8A194` | `#565049` | Disabled controls |
-| `text_on_accent` | `#FFFFFF` | `#1B120D` | Text/icons on accent fills |
+| `text_on_accent` | `#08150E` | `#08150E` | Text/icons on accent fills |
 | `text_on_danger` | `#FFFFFF` | `#1B120D` | Labels and icons on solid destructive buttons |
 | `border_subtle` | `#E0DACE` | `#2E2A25` | Hairlines, dividers, panel separators |
-| `border_strong` | `#948A76` | `#635A4E` | Inactive chip borders, input borders, checkboxes, toolbar separators |
-| `accent` | `#AB4C28` | `#E08A5F` | Primary buttons, focus, active underline, checkboxes, bullets, caret (5.5:1 with white text in light) |
-| `accent_hover` | `#964020` | `#EE9E77` | Hover on accent fills |
-| `accent_pressed` | `#813418` | `#F4B190` | Pressed accent fills |
-| `accent_soft` | `#F5E4DA` | `#3B2B22` | Selected toolbar buttons, chips, segments, and theme rows |
-| `accent_text` | `#8E3E1F` | `#E99C75` | Accent labels, icons, selection outlines, and focus rings |
-| `link` | `#94421E` | `#EA9F79` | Hyperlinks |
-| `selection` | `#EFDBC9` | `#4B3B30` | Text selection background in editors |
-| `selection_text` | `#2A2723` | `#F5F0E8` | Selected text |
-| `caret` | `#B5542F` | `#E08A5F` | Caret stroke |
+| `border_strong` | `#948A76` | `#635A4E` | Inactive chip borders, checkboxes, toolbar separators |
+| `input_border` | `#948A76` | `#8A8072` | Input outlines. Dark themes target at least 3:1 against both `bg_editor` and `bg_elevated`. |
+| `accent` | `#559271` | `#98D4B2` | Active underline, checkboxes, bullets and search matches |
+| `accent_fill` | `#A2DCBB` | `#98D4B2` | Primary buttons and theme swatches |
+| `accent_hover` | `#8ECBA8` | `#B1E2C5` | Hover on accent fills |
+| `accent_pressed` | `#7CBD99` | `#BEEAD0` | Pressed accent fills |
+| `accent_soft` | `#D0EEDC` | `#243B2E` | Selected toolbar buttons, chips, segments, and theme rows |
+| `accent_text` | `#21563C` | `#B1E2C5` | Accent labels, icons, selection outlines, and focus rings |
+| `link` | `#276345` | `#A2DCBB` | Hyperlinks |
+| `selection` | `#629B7B` | `#45735A` | Text selection background, at least 3:1 against `bg_editor` |
+| `selection_text` | `#08150E` | `#F5F0E8` | Selected text |
+| `caret` | `#346E50` | `#98D4B2` | Caret stroke |
 | `code_bg` / `code_border` | `#F0EDE6` / `#E4DED2` | `#1A1816` / `#35302B` | Code cards, math cards, inline code runs |
-| `quote_bar` | `#D9BAA6` | `#7E5B46` | Blockquote left rule |
+| `quote_bar` | `#98D4B2` | `#45735A` | Blockquote left rule |
 | `table_header` / `table_border` | `#F5F2EC` / `#E2DCD1` | `#272421` / `#38332D` | Editable table header fill, grid lines and borders |
 | `success` / `warning` / `warning_soft` | `#4C7650` / `#9A6B1C` / `#FAF0DB` | `#87B08B` / `#D8A85C` / `#362C1C` | Saved dot, external-change and parse-pending banners |
 | `danger` / `danger_soft` | `#A93A2A` / `#FAE8E3` | `#E27C66` / `#3B231E` | Errors, destructive buttons, conflict banner |
@@ -59,7 +61,7 @@ Every colour in the UI comes from `Palette` (light/dark) or `SyntaxPalette`. Vie
 
 | Role | Face | Size / weight | Notes |
 | --- | --- | --- | --- |
-| Seemd wordmark | Spectral SemiBold | 36 px on Welcome, 22 px in About | `widgets::wordmark` adds letter spacing |
+| LiltMD wordmark | Spectral SemiBold | 36 px on Welcome, 22 px in About | `widgets::wordmark` adds letter spacing |
 | Section labels | Fira Sans SemiBold | 10.5 px, uppercase, +tracking via caps, `text_tertiary` | “OUTLINE”, “FRONT MATTER · YAML”, menu group titles |
 | Toolbar labels | Fira Sans Medium | 12.5 px | Layout menu, heading block label |
 | Menu items | Fira Sans | 13 px; shortcuts 11 px `text_tertiary` right-aligned | 30 px rows |
@@ -69,7 +71,7 @@ Every colour in the UI comes from `Palette` (light/dark) or `SyntaxPalette`. Vie
 | Headings | same family, bold | H1 1.95×, H2 1.55×, H3 1.28×, H4 1.12×, H5 1.0×, H6 0.92× of body | Line height 1.18–1.24 |
 | Blockquote | body face, regular | body size, `text_secondary`, 3 px `quote_bar` rule at +3 px | Indented 18 px |
 | Inline code / code cards | IBM Plex Mono | Inline 0.88× body; code cards 0.86× body (11.5–16 px), line height 1.58× | Code card header label Fira Sans SemiBold 10.5 px uppercase |
-| Math | Spectral/fallback proportional | 1.06× body for display, 1.12× in cards | Painted by `seemd-render` |
+| Math | Spectral/fallback proportional | 1.06× body for display, 1.12× in cards | Painted by `liltmd-render` |
 | Source editor | IBM Plex Mono (Regular/Medium/Bold/Italic) | default 14.5 px (11–22 configurable), line height 1.62× | Markdown markers dimmed `text_tertiary`; inline markers visible by default in Visual, hidden in Preview |
 | Status bar | Fira Sans / Plex Mono | 11 px | Mono for EOL/encoding and benchmark readout |
 
@@ -86,11 +88,11 @@ Document typography is configurable in Settings: body typeface (**Serif** Spectr
 - **Sidebar (left, resizable 190–440 px, default 240):** a segmented control “Outline | Find” with a compact hide button; Outline shows the heading tree; Find shows the find/replace controls (search field, match counter with previous/next, `Aa`/`Word`/`.*` chips, replace field, Replace / Replace all, inline regex errors).
 - **Dock area:** pane tabs are compact (not stretched), 32 px, active pane tab has an accent underline, each tab has an X; panes carry the dock background `bg_editor`; separators are 1 px `border_subtle` turning accent on hover/drag.
 - **Status bar (28 px).** The left side shows the save state and file name or path. **Parsing…** appears if a background parse takes longer than 250 ms. The right side shows the current heading, document statistics, line endings, encoding, and, in benchmark mode, frame time.
-- **[Welcome](screenshots/light-welcome.png).** With no document open, a 52 px folded ribbon sits above the Seemd wordmark and an italic Spectral tagline. The **New document** and **Open file…** buttons wrap when space is tight. Recent files and keyboard hints follow. [About](screenshots/dark-about.png) uses the same mark at 44 px.
+- **[Welcome](screenshots/light-welcome.png).** With no document open, a 52 px folded paper L sits above the LiltMD wordmark and an italic Spectral tagline. The **New document** and **Open file…** buttons wrap when space is tight. Recent files and keyboard hints follow. [About](screenshots/dark-about.png) uses the same mark at 44 px.
 
 **Document views** share the same column geometry: centered column capped at reading width, 26 px top padding, comfortable bottom padding (60–110 px). Visual and Preview show block content with consistent rhythm from `block_gap` (10 px × density plus extra space around headings and before/after feature blocks).
 
-## 5. Components (`seemd-app/src/widgets.rs`)
+## 5. Components (`liltmd-app/src/widgets.rs`)
 
 Selection and focus are independent. Selected chips, segments, and theme rows keep their `accent_soft` fill and 1 px `accent_text` outline when focus moves. `focus_ring` draws a separate 1.5 px `accent_text` stroke outside the focused control with a 1 px gap.
 
@@ -101,9 +103,9 @@ Selection and focus are independent. Selected chips, segments, and theme rows ke
 | Button (`button`) | `theme.control_height()` sets the height. Primary uses `text_on_accent`. Secondary has a `border_strong` outline. Ghost rests on a transparent background. Danger uses `danger` on `danger_soft`, then `text_on_danger` on solid `danger` on hover or press. |
 | Chip (`chip`) | Search options use 26 px pills with checkbox semantics. Inactive chips use `bg_elevated` and `border_strong`. Hover changes the fill to `bg_hover`. |
 | Segmented control (`segmented`) | The `bg_app` track has a 1 px `border_subtle` outline and a 2 px inset. Each option reserves room for its selected label so the control stays the same width when selection changes. |
-| Switch (`switch`) | 40×22 px pill track, animated (120 ms) knob interpolation left↔right; track `border_strong` off, `accent` on, knob warm white; focus ring; pointer cursor. |
+| Switch (`switch`) | 40×22 px track, `border_strong` off and `accent` on. Warm white knob, 120 ms animation, focus ring and pointer cursor. Expose the row label and checked state as a checkbox. |
 | Stepper (`stepper`) | Laid out for right-to-left setting rows: **+** button (28 px) on the right, 66×28 px mono value field on `bg_subtle` with a 1 px `border_subtle` outline, **−** button on the left (so it reads `− 17px +`); clamps and steps by configured increments. |
-| Input field (`input_field`) | The search field uses `bg_editor`, `border_strong`, and a `text_tertiary` placeholder. Focus on the inner `TextEdit` adds a ring around the field. |
+| Input field (`input_field`) | Search and preset fields use `bg_editor`, `input_border`, and a `text_tertiary` placeholder. Focus on the inner `TextEdit` adds a ring around the field. |
 | Menu item (`menu_item`) | 32 px row, 10 px padding, optional 16 px accent icon (tinted, disabled when disabled), 13 px `text_primary` label, right-aligned 11 px shortcut hint, hover `bg_hover`, pointer cursor. Checkmarks are shown as “✓” in the label. |
 | Theme set row (`theme_set_row`) | [Settings](screenshots/light-settings.png) shows light and dark swatches beside each name. A check mark identifies the selected theme. The row reports the full name to egui even if the visible label ends in an ellipsis. |
 | Section label / separators | Uppercase 10.5 px SemiBold `text_tertiary`; 1 px `border_subtle` hairlines (menu separators have 4 px spacing). |
@@ -116,14 +118,19 @@ Selection and focus are independent. Selected chips, segments, and theme rows ke
 - **Slash menu**: 300 px wide elevated card anchored 6 px below the caret; search header with magnifier icon and “Type to filter blocks…” or the current query; hairline; scrollable list (max 300 px) of 36 px rows with 16 px icon in accent when selected, 13 px Medium label and 11 px tertiary hint; selected/hover rows use `bg_selected`/`bg_hover`.
 - **Block menu**: 228 px elevated card with “TURN INTO” section, Paragraph/H1–H3/Bullet/Ordered/Task/Quote, separator, Duplicate, Move up/down (disabled at bounds), separator, Delete (trash icon).
 - **Table toolbar**: full table-width 30 px `bg_subtle` bar with 1 px border and 6 px radius; 26 px icon buttons: insert row above/below (row glyph with arrow), delete row (`ROWS` glyph in the danger tone, soft-red hover), separator, insert column left/right, delete column (`COLUMNS` glyph in the danger tone), separator, left/center/right alignment (active alignment shown as an accent toggle). Destructive actions are visually distinct from the insert actions that appeared as look-alike `−` glyphs before; disabled states where not applicable (delete the header row, delete the only column).
-- **Block gutter**: on hover, a faint 2×14 px accent tick at the text column edge and a 22 px `⋮⋮` handle 6 px to the left with `bg_hover` fill; while dragging, an accent 2 px insertion line across the column with a 3 px dot at its start.
+- **Block gutter**: the `⋮⋮` handle appears on hover or keyboard focus. Click for block actions. With the handle focused, Alt+Up or Alt+Down moves the block and keeps focus on its handle. During a drag, a 2 px line with a 3 px dot marks the drop gap. Esc or release outside the pane cancels the move.
+- **Source caret**: a short accent mark and a light tint identify the wrapped row that contains the caret, even with line numbers off. Both disappear when the editor loses focus or you select text. Selected text uses `selection_text` on `selection` at a contrast of at least 4.5:1 in built-in themes.
 - **Toasts**: bottom-right stack (max 4), elevated cards with warmth-coloured icon (info, success check-circle, warning), 12.5 px message, 20 px dismiss X, auto-dismiss ~3.8 s, shadow.
 
 **Banners** above the document: `warning_soft` for external change / missing file with a warning/cloud icon, `danger_soft` for conflicts, `accent_soft` for “Recovered unsaved changes”; 12.5 px SemiBold title, 11.5 px secondary explanatory line, right-aligned Secondary buttons.
 
-**Modals** (`egui::Modal` with dimmed backdrop): 340–460 px wide cards with 15–17 px SemiBold title, 12.5 px secondary body, Primary action (left) and Ghost/Danger alternatives (right). Modals stay open across frames until an action or Escape closes them. The Keyboard shortcuts and About windows are centred dialogs with a standard title bar. The crash-recovery prompt lists each snapshot in a `bg_subtle` 6 px-radius row with title, truncated path, Restore (Primary) and Discard (Ghost), plus “Discard all”.
+**Modals** use the `overlay` backdrop and share an elevated frame with Settings, Keyboard shortcuts and About. Cards use 400–480 px of content width, 22 px padding, an 18 px semibold heading and 13.5 px secondary text, scaled to the interface. A divider separates actions from the content. Keep the primary action on the left and destructive alternatives distinct. Focus the name field on entry or the safe action on a confirmation. Escape cancels the current step.
 
-**Icons.** Controls use `egui-phosphor` Regular. `widgets::brand_mark` and the window icon both use `assets/icons/seemd-256.png`. See [App icons](PACKAGING.md#app-icons) for the platform files and verification command.
+**Preset forms.** Keep the edited name across repaints. Request focus only when the form opens so Tab can move to the actions. Reject blank names, built-in names and unchanged renames. Enter submits a valid name. If the name already exists, Escape returns from the replacement confirmation to the populated form.
+
+**Recovery and saves.** Recovery rows show selectable paths and scroll independently of the footer. Confirm the draft count before discarding backups. **Decide later** leaves snapshots on disk. Save errors show the document, destination and reason. Cancelling the native **Save as…** picker returns to the error dialog.
+
+**Icons.** Controls use `egui-phosphor` Regular. `widgets::brand_mark` and the window icon both use `assets/icons/liltmd-256.png`. See [App icons](PACKAGING.md#app-icons) for the platform files and verification command.
 
 ## 6. Motion and focus
 
@@ -141,9 +148,9 @@ Animations are subtle and functional: the switch knob eases (120 ms), button/row
 
 ## 8. Theme sets and custom themes
 
-**Shipped theme sets** (`themes.rs`, selectable under Settings → Appearance → Theme set, each with a light and a dark variant): Seemd (the default warm-paper pair), Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night and GitHub. Each set is defined by a compact `ThemeSpec` (nine colours) and the full semantic `Palette` plus syntax colours are derived from it (`palette_from_spec`): hover/active/selection tints, accent soft/hover/pressed, borders, quote bar, table header, shadows, scrollbar and on-accent text (chosen from measured accent luminance). A preview swatch pair (light page + accent, dark page + accent) shows each set in the picker.
+**Shipped theme sets** (`themes.rs`, selectable under Settings → Appearance → Theme set, each with a light and a dark variant): LiltMD (the default warm-paper pair), Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night and GitHub. Each set is defined by a compact `ThemeSpec` (nine colours) and the full semantic `Palette` plus syntax colours are derived from it (`palette_from_spec`): hover/active/selection tints, accent soft/hover/pressed, borders, quote bar, table header, shadows, scrollbar and on-accent text (chosen from measured accent luminance). A preview swatch pair (light page + accent, dark page + accent) shows each set in the picker.
 
-**Custom themes:** any `*.json` file in `<data dir>/themes/` (the folder is created automatically; `SEEMD_DATA_DIR` relocates it) is loaded at startup and appears in the Theme set list. A file holds one `ThemeSpec` or an array of them:
+**Custom themes:** any `*.json` file in `<data dir>/themes/` (the folder is created automatically; `LILTMD_DATA_DIR` relocates it) is loaded at startup and appears in the Theme set list. A file holds one `ThemeSpec` or an array of them:
 
 ```json
 {

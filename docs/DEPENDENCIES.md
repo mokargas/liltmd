@@ -1,6 +1,6 @@
-# Seemd Dependencies and Licensing
+# LiltMD Dependencies and Licensing
 
-Seemd is distributed under the MIT License (see [`LICENSE`](../LICENSE)).
+LiltMD is distributed under the MIT License (see [`LICENSE`](../LICENSE)).
 This document records the direct dependencies, the bundled fonts, the
 transitive license landscape, and how to reproduce a release build.
 
@@ -13,9 +13,9 @@ transitive license landscape, and how to reproduce a release build.
 
 | Crate | License | Responsibility |
 | --- | --- | --- |
-| `seemd-core` | MIT | Engine-independent Markdown document model, rope-backed text buffer, parsing, transactions and persistence. |
-| `seemd-render` | MIT | Native `egui` renderers for math and Mermaid diagrams. |
-| `seemd-app` | MIT | Desktop shell (`eframe`/`wgpu`), editor and preview UI, CLI entry point (`seemd` binary). |
+| `liltmd-core` | MIT | Engine-independent Markdown document model, rope-backed text buffer, parsing, transactions and persistence. |
+| `liltmd-render` | MIT | Native `egui` renderers for math and Mermaid diagrams. |
+| `liltmd-app` | MIT | Desktop shell (`eframe`/`wgpu`), editor and preview UI, CLI entry point (`liltmd` binary). |
 
 ## Direct third-party dependencies
 
@@ -23,43 +23,43 @@ transitive license landscape, and how to reproduce a release build.
 
 | Crate | Version | License | Used by | Purpose and why it was chosen |
 | --- | --- | --- | --- | --- |
-| `eframe` | 0.38.1 | MIT OR Apache-2.0 | `seemd-app` | Native windowing, input, clipboard and GPU rendering for the desktop app. Selected for its first-class `wgpu` backend (Vulkan/Metal/DX12) and cross-platform support. Enabled features: `accesskit`, `clipboard`, `default_fonts`, `links`, `system_fonts`, `wgpu`, `wayland`, `x11`; default features are disabled to keep the dependency surface small. |
-| `egui` | 0.38.1 | MIT OR Apache-2.0 | `seemd-render` | Immediate-mode GUI toolkit. Used directly by the math and Mermaid renderers and shared with `eframe` so the whole app uses one UI stack and one font/atlas pipeline. |
-| `egui_dock` | 0.23.0 | MIT | `seemd-app` | Dockable tabs and split panes for editor, preview and side panels. Chosen for native egui look, drag-to-dock ergonomics and `serde` layout persistence (`features = ["serde"]`). |
-| `egui_extras` | 0.38.1 | MIT OR Apache-2.0 | `seemd-app` | Image loading (`image` feature) for standalone images in the rendered preview, and `install_image_loaders`. Chosen because it is the official egui companion crate and shares the same version as `eframe`. |
-| `egui-phosphor` | 0.15.0 | MIT OR Apache-2.0 | `seemd-app` | Phosphor icon font bindings (`regular`, `fill`) for toolbar and panel icons. Chosen for consistent, crisp iconography without shipping bitmap icon sets. |
-| `rfd` | 0.18.0 | MIT | `seemd-app` | Native file open/save dialogs on Windows, macOS and Linux (GTK/XDG portal). Chosen so file picking matches each platform instead of emulating a dialog in egui. |
+| `eframe` | 0.38.1 | MIT OR Apache-2.0 | `liltmd-app` | Native windowing, input, clipboard and GPU rendering for the desktop app. Selected for its first-class `wgpu` backend (Vulkan/Metal/DX12) and cross-platform support. Enabled features: `accesskit`, `clipboard`, `default_fonts`, `links`, `system_fonts`, `wgpu`, `wayland`, `x11`; default features are disabled to keep the dependency surface small. |
+| `egui` | 0.38.1 | MIT OR Apache-2.0 | `liltmd-render` | Immediate-mode GUI toolkit. Used directly by the math and Mermaid renderers and shared with `eframe` so the whole app uses one UI stack and one font/atlas pipeline. |
+| `egui_dock` | 0.23.0 | MIT | `liltmd-app` | Dockable tabs and split panes for editor, preview and side panels. Chosen for native egui look, drag-to-dock ergonomics and `serde` layout persistence (`features = ["serde"]`). |
+| `egui_extras` | 0.38.1 | MIT OR Apache-2.0 | `liltmd-app` | Image loading (`image` feature) for standalone images in the rendered preview, and `install_image_loaders`. Chosen because it is the official egui companion crate and shares the same version as `eframe`. |
+| `egui-phosphor` | 0.15.0 | MIT OR Apache-2.0 | `liltmd-app` | Phosphor icon font bindings (`regular`, `fill`) for toolbar and panel icons. Chosen for consistent, crisp iconography without shipping bitmap icon sets. |
+| `rfd` | 0.18.0 | MIT | `liltmd-app` | Native file open/save dialogs on Windows, macOS and Linux (GTK/XDG portal). Chosen so file picking matches each platform instead of emulating a dialog in egui. |
 
 ### Markdown, text and highlighting
 
 | Crate | Version | License | Used by | Purpose and why it was chosen |
 | --- | --- | --- | --- | --- |
-| `comrak` | 1.4.0 | BSD-2-Clause | `seemd-core` | CommonMark + GitHub Flavored Markdown parser and AST (tables, task lists, strikethrough, autolinks, footnotes). Chosen as the authoritative block/inline parser for the document model. Built with `default-features = false` to avoid unused syntax-extension dependencies. |
-| `pulldown-cmark` | 0.13.6 | MIT | `seemd-core` | Fast pull parser with exact byte-offset ranges, used for inline spans (`seemd_core::inline`) that drive visual-editor styling, markers and click mapping. Chosen alongside comrak (block model) for its precise source ranges. Built with `default-features = false`. |
-| `ropey` | 1.6.1 | MIT | `seemd-core` | Rope text buffer providing O(log n) edits and cheap snapshots for large documents. Chosen over `String`/gap buffers to keep undo/redo transactions and cursor mapping efficient. |
-| `syntect` | 5.3.0 | MIT | `seemd-core`, `seemd-app` | Syntax highlighting for fenced code blocks and editor tokens. Chosen for its bundled Sublime syntax/theme definitions and mature Rust API. Built with `default-features = false` and `features = ["default-fancy"]`. |
-| `regex` | 1.13.2 | MIT OR Apache-2.0 | `seemd-core` | Regular-expression support for Markdown extensions and text utilities. Chosen as the standard, linear-time-safe Rust regex engine. |
+| `comrak` | 1.4.0 | BSD-2-Clause | `liltmd-core` | CommonMark + GitHub Flavored Markdown parser and AST (tables, task lists, strikethrough, autolinks, footnotes). Chosen as the authoritative block/inline parser for the document model. Built with `default-features = false` to avoid unused syntax-extension dependencies. |
+| `pulldown-cmark` | 0.13.6 | MIT | `liltmd-core` | Fast pull parser with exact byte-offset ranges, used for inline spans (`liltmd_core::inline`) that drive visual-editor styling, markers and click mapping. Chosen alongside comrak (block model) for its precise source ranges. Built with `default-features = false`. |
+| `ropey` | 1.6.1 | MIT | `liltmd-core` | Rope text buffer providing O(log n) edits and cheap snapshots for large documents. Chosen over `String`/gap buffers to keep undo/redo transactions and cursor mapping efficient. |
+| `syntect` | 5.3.0 | MIT | `liltmd-core`, `liltmd-app` | Syntax highlighting for fenced code blocks and editor tokens. Chosen for its bundled Sublime syntax/theme definitions and mature Rust API. Built with `default-features = false` and `features = ["default-fancy"]`. |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | `liltmd-core` | Regular-expression support for Markdown extensions and text utilities. Chosen as the standard, linear-time-safe Rust regex engine. |
 
 ### Application infrastructure
 
 | Crate | Version | License | Used by | Purpose and why it was chosen |
 | --- | --- | --- | --- | --- |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | `seemd-core`, `seemd-app` | Serialization/deserialization derives for settings, themes and persisted state. The de facto Rust serialization framework. |
-| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | `seemd-core`, `seemd-app` | JSON persistence for configuration and dock layout snapshots. Chosen for human-readable, forward-compatible state files. |
-| `thiserror` | 2.0.24 | MIT OR Apache-2.0 | `seemd-core` | Ergonomic, typed error enums for the document core. Chosen over `anyhow` so library callers can match on concrete error variants. |
-| `dirs` | 6.0.0 | MIT OR Apache-2.0 | `seemd-core`, `seemd-app` | Platform config/data directories (`APPDATA`, `Library/Application Support`, XDG). Chosen for a tiny, well-maintained cross-platform API. |
-| `crossbeam-channel` | 0.5.17 | MIT OR Apache-2.0 | `seemd-app` | Multi-producer/multi-consumer channels that move parse, render and file results from worker threads to the UI thread without blocking the frame loop. Chosen for performance and a simple API. |
-| `image` | 0.25.10 | MIT OR Apache-2.0 | `seemd-app` | PNG encoding of UI screenshots (automation/QA mode) and decoding of the window icon. Chosen with `default-features = false` and `features = ["png"]` so only the required codec is compiled in. |
-| `log` | 0.4.35 | MIT OR Apache-2.0 | `seemd-app` | Logging facade used throughout the app. Chosen as the ecosystem-standard logging API. |
-| `env_logger` | 0.11.13 | MIT OR Apache-2.0 | `seemd-app` | Logging backend controlled by `RUST_LOG`. Chosen so debug output can be enabled without recompiling. |
-| `tempfile` | 3.27.0 | MIT OR Apache-2.0 | `seemd-core` (dev-dependency) | Temporary files and directories in unit tests. Test-only; not linked into release binaries. |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | `liltmd-core`, `liltmd-app` | Serialization/deserialization derives for settings, themes and persisted state. The de facto Rust serialization framework. |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | `liltmd-core`, `liltmd-app` | JSON persistence for configuration and dock layout snapshots. Chosen for human-readable, forward-compatible state files. |
+| `thiserror` | 2.0.24 | MIT OR Apache-2.0 | `liltmd-core` | Ergonomic, typed error enums for the document core. Chosen over `anyhow` so library callers can match on concrete error variants. |
+| `dirs` | 6.0.0 | MIT OR Apache-2.0 | `liltmd-core`, `liltmd-app` | Platform config/data directories (`APPDATA`, `Library/Application Support`, XDG). Chosen for a tiny, well-maintained cross-platform API. |
+| `crossbeam-channel` | 0.5.17 | MIT OR Apache-2.0 | `liltmd-app` | Multi-producer/multi-consumer channels that move parse, render and file results from worker threads to the UI thread without blocking the frame loop. Chosen for performance and a simple API. |
+| `image` | 0.25.10 | MIT OR Apache-2.0 | `liltmd-app` | PNG encoding of UI screenshots (automation/QA mode) and decoding of the window icon. Chosen with `default-features = false` and `features = ["png"]` so only the required codec is compiled in. |
+| `log` | 0.4.35 | MIT OR Apache-2.0 | `liltmd-app` | Logging facade used throughout the app. Chosen as the ecosystem-standard logging API. |
+| `env_logger` | 0.11.13 | MIT OR Apache-2.0 | `liltmd-app` | Logging backend controlled by `RUST_LOG`. Chosen so debug output can be enabled without recompiling. |
+| `tempfile` | 3.27.0 | MIT OR Apache-2.0 | `liltmd-core` (dev-dependency) | Temporary files and directories in unit tests. Test-only; not linked into release binaries. |
 
 
 ## Evaluated but not adopted
 
 | Crate | Outcome |
 | --- | --- |
-| `egui_commonmark` 0.27 | Prototyped for the Preview pane. It is a solid CommonMark/GFM renderer, but it renders through egui `RichText`, which cannot select the bundled bold/italic faces or control line height, so bold text is only recoloured and tables/quotes cannot follow the Seemd design tokens closely. It was replaced by the shared native rich-text engine in `seemd-app/src/rich.rs` built directly on `pulldown-cmark` + the block model, which gives real bold/italic typography, custom tables, per-block scroll anchors and virtualization. `egui_commonmark` was removed from the dependency graph. |
+| `egui_commonmark` 0.27 | Prototyped for the Preview pane. It is a solid CommonMark/GFM renderer, but it renders through egui `RichText`, which cannot select the bundled bold/italic faces or control line height, so bold text is only recoloured and tables/quotes cannot follow the LiltMD design tokens closely. It was replaced by the shared native rich-text engine in `liltmd-app/src/rich.rs` built directly on `pulldown-cmark` + the block model, which gives real bold/italic typography, custom tables, per-block scroll anchors and virtualization. `egui_commonmark` was removed from the dependency graph. |
 | `egui_tiles` | Evaluated for docking; `egui_dock` was chosen because it provides tabbed splits, drag-to-dock, floating window surfaces (detached panes) and serde layout persistence out of the box. |
 
 ## Bundled fonts
@@ -111,20 +111,20 @@ Non-dual / notable transitive licenses worth knowing about:
 
 - `option-ext` 0.2.0: **MPL-2.0** (pulled in by `dirs`). File-level copyleft;
   unmodified use in a larger work is permitted.
-- `self_cell` 1.3.0: `Apache-2.0 OR GPL-2.0-only`; Seemd relies on the
+- `self_cell` 1.3.0: `Apache-2.0 OR GPL-2.0-only`; LiltMD relies on the
   Apache-2.0 option.
 - `clipboard-win` 5.5.1 and `error-code` 3.4.0: **BSL-1.0** (Boost Software
   License, permissive).
 - `libloading` 0.8.9: **ISC**.
 - `comrak` 1.4.0: **BSD-2-Clause** (direct dependency).
-- `r-efi` 7.2.0: `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; Seemd relies on
+- `r-efi` 7.2.0: `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; LiltMD relies on
   the MIT/Apache-2.0 options.
 - `epaint_default_fonts` 0.38.1: `(MIT OR Apache-2.0) AND OFL-1.1 AND
   Ubuntu-font-1.0`.
 - `unicode-*` crates: `Unicode-3.0` (and `Unicode-DFS-2016` for
   `finl_unicode`), permissive Unicode data licenses.
 
-Because many crates are dual-licensed `MIT OR Apache-2.0`, Seemd elects the
+Because many crates are dual-licensed `MIT OR Apache-2.0`, LiltMD elects the
 MIT option where a choice exists, matching the project license. No dependency
 is GPL-only or AGPL.
 
@@ -137,10 +137,10 @@ is GPL-only or AGPL.
   with `--locked` so the resolved graph matches this document:
 
   ```sh
-  cargo build --release --locked -p seemd-app
+  cargo build --release --locked -p liltmd-app
   ```
 
-  This produces `target/release/seemd` (`seemd.exe` on Windows). The release
+  This produces `target/release/liltmd` (`liltmd.exe` on Windows). The release
   profile uses `opt-level = 3`, thin LTO, 4 codegen units, symbol stripping and
   `panic = "abort"`.
 - **Offline builds:** vendor the exact locked dependency set and point Cargo at
@@ -157,10 +157,10 @@ is GPL-only or AGPL.
   directory = "vendor"
   EOF
 
-  cargo build --release --offline --locked -p seemd-app
+  cargo build --release --offline --locked -p liltmd-app
   ```
 
-- **Icons:** `python scripts/make_icon.py` uses Pillow to draw the folded ribbon
+- **Icons:** `python scripts/make_icon.py` uses Pillow to draw the folded paper L
   at four times the target size, then downsamples it with LANCZOS. It writes and
   verifies the PNG, ICO, and ICNS files in `assets/icons/`. Building the app
   uses the checked-in icons and does not require Pillow.
@@ -168,9 +168,9 @@ is GPL-only or AGPL.
   plus the release binary:
   - Windows: `pwsh packaging/windows/build-installer.ps1` (Inno Setup, or a
     portable zip fallback) -> `dist/`.
-  - macOS: `bash packaging/macos/bundle.sh` -> `dist/Seemd.app` and
-    `dist/seemd-0.1.0-macos-<arch>.zip`.
-  - Linux: `bash packaging/linux/package.sh` -> `dist/seemd-0.1.0-linux-x64.tar.gz`
+  - macOS: `bash packaging/macos/bundle.sh` -> `dist/LiltMD.app` and
+    `dist/liltmd-0.1.0-macos-<arch>.zip`.
+  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.1.0-linux-x64.tar.gz`
     and, when `appimagetool` is already installed, an AppImage.
 
 ## Verification

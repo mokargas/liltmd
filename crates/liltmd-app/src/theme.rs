@@ -1,5 +1,5 @@
 //! LiltMD's design system: warm paper surfaces, ink typography and a restrained
-//! persimmon accent. Light and dark themes are designed independently rather
+//! sage green accent. Light and dark themes are designed independently rather
 //! than inverted from one another. Every colour, size and radius used by the
 //! application comes from the tokens in this module.
 
@@ -81,7 +81,11 @@ pub struct Palette {
     pub text_on_danger: Color32,
     pub border_subtle: Color32,
     pub border_strong: Color32,
+    /// Border for text inputs; at least 3:1 against elevated and editor surfaces.
+    pub input_border: Color32,
     pub accent: Color32,
+    /// Primary button fill can be softer than thin accent marks.
+    pub accent_fill: Color32,
     pub accent_hover: Color32,
     pub accent_pressed: Color32,
     pub accent_soft: Color32,
@@ -120,27 +124,29 @@ impl Palette {
             bg_subtle: rgb(0xF4, 0xF1, 0xEA),
             bg_hover: rgb(0xE7, 0xE1, 0xD5),
             bg_active: rgb(0xD9, 0xD2, 0xC3),
-            bg_selected: rgb(0xF1, 0xE5, 0xDA),
+            bg_selected: rgb(0xDA, 0xF2, 0xE3),
             text_primary: rgb(0x26, 0x23, 0x1F),
             text_secondary: rgb(0x56, 0x4F, 0x46),
             text_tertiary: rgb(0x6F, 0x68, 0x5C),
             text_disabled: rgb(0xA8, 0xA1, 0x94),
-            text_on_accent: rgb(0xFF, 0xFF, 0xFF),
+            text_on_accent: rgb(0x08, 0x15, 0x0E),
             text_on_danger: rgb(0xFF, 0xFF, 0xFF),
             border_subtle: rgb(0xE0, 0xDA, 0xCE),
             border_strong: rgb(0x94, 0x8A, 0x76),
-            accent: rgb(0xAB, 0x4C, 0x28),
-            accent_hover: rgb(0x96, 0x40, 0x20),
-            accent_pressed: rgb(0x81, 0x34, 0x18),
-            accent_soft: rgb(0xF5, 0xE4, 0xDA),
-            accent_text: rgb(0x8E, 0x3E, 0x1F),
-            link: rgb(0x94, 0x42, 0x1E),
-            selection: rgb(0xEF, 0xDB, 0xC9),
-            selection_text: rgb(0x2A, 0x27, 0x23),
-            caret: rgb(0xB5, 0x54, 0x2F),
+            input_border: rgb(0x94, 0x8A, 0x76),
+            accent: rgb(0x55, 0x92, 0x71),
+            accent_fill: rgb(0xA2, 0xDC, 0xBB),
+            accent_hover: rgb(0x8E, 0xCB, 0xA8),
+            accent_pressed: rgb(0x7C, 0xBD, 0x99),
+            accent_soft: rgb(0xD0, 0xEE, 0xDC),
+            accent_text: rgb(0x21, 0x56, 0x3C),
+            link: rgb(0x27, 0x63, 0x45),
+            selection: rgb(0x62, 0x9B, 0x7B),
+            selection_text: rgb(0x08, 0x15, 0x0E),
+            caret: rgb(0x34, 0x6E, 0x50),
             code_bg: rgb(0xF3, 0xF0, 0xE9),
             code_border: rgb(0xE4, 0xDE, 0xD2),
-            quote_bar: rgb(0xD9, 0xBA, 0xA6),
+            quote_bar: rgb(0x98, 0xD4, 0xB2),
             table_header: rgb(0xF5, 0xF2, 0xEC),
             table_border: rgb(0xE2, 0xDC, 0xD1),
             success: rgb(0x4C, 0x76, 0x50),
@@ -168,27 +174,29 @@ impl Palette {
             bg_subtle: rgb(0x27, 0x24, 0x21),
             bg_hover: rgb(0x2E, 0x2A, 0x26),
             bg_active: rgb(0x39, 0x34, 0x2E),
-            bg_selected: rgb(0x3B, 0x2E, 0x26),
+            bg_selected: rgb(0x20, 0x33, 0x28),
             text_primary: rgb(0xEC, 0xE6, 0xDB),
             text_secondary: rgb(0xA7, 0x9F, 0x93),
             text_tertiary: rgb(0x99, 0x91, 0x85),
             text_disabled: rgb(0x56, 0x50, 0x49),
-            text_on_accent: rgb(0x1B, 0x12, 0x0D),
+            text_on_accent: rgb(0x08, 0x15, 0x0E),
             text_on_danger: rgb(0x1B, 0x12, 0x0D),
             border_subtle: rgb(0x2E, 0x2A, 0x25),
             border_strong: rgb(0x63, 0x5A, 0x4E),
-            accent: rgb(0xE0, 0x8A, 0x5F),
-            accent_hover: rgb(0xEE, 0x9E, 0x77),
-            accent_pressed: rgb(0xF4, 0xB1, 0x90),
-            accent_soft: rgb(0x3B, 0x2B, 0x22),
-            accent_text: rgb(0xE9, 0x9C, 0x75),
-            link: rgb(0xEA, 0x9F, 0x79),
-            selection: rgb(0x4B, 0x3B, 0x30),
+            input_border: rgb(0x8A, 0x80, 0x72),
+            accent: rgb(0x98, 0xD4, 0xB2),
+            accent_fill: rgb(0x98, 0xD4, 0xB2),
+            accent_hover: rgb(0xB1, 0xE2, 0xC5),
+            accent_pressed: rgb(0xBE, 0xEA, 0xD0),
+            accent_soft: rgb(0x24, 0x3B, 0x2E),
+            accent_text: rgb(0xB1, 0xE2, 0xC5),
+            link: rgb(0xA2, 0xDC, 0xBB),
+            selection: rgb(0x45, 0x73, 0x5A),
             selection_text: rgb(0xF5, 0xF0, 0xE8),
-            caret: rgb(0xE0, 0x8A, 0x5F),
+            caret: rgb(0x98, 0xD4, 0xB2),
             code_bg: rgb(0x1A, 0x18, 0x16),
             code_border: rgb(0x35, 0x30, 0x2B),
-            quote_bar: rgb(0x7E, 0x5B, 0x46),
+            quote_bar: rgb(0x45, 0x73, 0x5A),
             table_header: rgb(0x27, 0x24, 0x21),
             table_border: rgb(0x38, 0x33, 0x2D),
             success: rgb(0x87, 0xB0, 0x8B),
@@ -239,7 +247,7 @@ impl SyntaxPalette {
             plain: rgb(0x2E, 0x2A, 0x26),
             comment: rgb(0x8C, 0x85, 0x79),
             string: rgb(0x5C, 0x77, 0x46),
-            keyword: rgb(0xA5, 0x4A, 0x2A),
+            keyword: rgb(0x27, 0x63, 0x45),
             number: rgb(0x94, 0x64, 0x1C),
             function: rgb(0x3B, 0x68, 0x76),
             ty: rgb(0x74, 0x57, 0x89),
@@ -247,7 +255,7 @@ impl SyntaxPalette {
             variable: rgb(0x4A, 0x45, 0x3E),
             operator: rgb(0x6B, 0x64, 0x5A),
             punctuation: rgb(0x8A, 0x83, 0x77),
-            tag: rgb(0xA5, 0x4A, 0x2A),
+            tag: rgb(0x27, 0x63, 0x45),
             attribute: rgb(0x94, 0x64, 0x1C),
             heading: rgb(0x2A, 0x27, 0x23),
         }
@@ -258,7 +266,7 @@ impl SyntaxPalette {
             plain: rgb(0xE6, 0xDF, 0xD3),
             comment: rgb(0x80, 0x79, 0x6D),
             string: rgb(0xA8, 0xBD, 0x8A),
-            keyword: rgb(0xE6, 0x92, 0x6E),
+            keyword: rgb(0x98, 0xD4, 0xB2),
             number: rgb(0xDA, 0xB4, 0x6C),
             function: rgb(0x8E, 0xBC, 0xC5),
             ty: rgb(0xC5, 0xA8, 0xD6),
@@ -266,7 +274,7 @@ impl SyntaxPalette {
             variable: rgb(0xCF, 0xC7, 0xBA),
             operator: rgb(0xA7, 0x9F, 0x93),
             punctuation: rgb(0x8A, 0x82, 0x77),
-            tag: rgb(0xE6, 0x92, 0x6E),
+            tag: rgb(0x98, 0xD4, 0xB2),
             attribute: rgb(0xDA, 0xB4, 0x6C),
             heading: rgb(0xEC, 0xE6, 0xDB),
         }
@@ -619,8 +627,7 @@ impl Theme {
         visuals.extreme_bg_color = p.code_bg;
         visuals.error_fg_color = p.danger;
         visuals.warn_fg_color = p.warning;
-        visuals.selection.bg_fill = p.selection;
-        visuals.selection.stroke = Stroke::new(1.0, p.caret);
+        self.apply_text_visuals(&mut visuals);
         visuals.widgets.noninteractive.bg_fill = p.bg_panel;
         visuals.widgets.noninteractive.weak_bg_fill = p.bg_panel;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_subtle);
@@ -697,18 +704,73 @@ impl Theme {
         });
     }
 
+    fn apply_text_visuals(&self, v: &mut Visuals) {
+        let p = &self.palette;
+        v.selection.bg_fill = p.selection;
+        // egui uses this stroke to recolour selected glyphs, not the caret.
+        v.selection.stroke = Stroke::new(1.0, p.selection_text);
+        v.text_cursor.stroke = Stroke::new(1.5, p.caret);
+    }
+
     /// Colours used by egui's text cursor and selection inside editors.
     pub fn editor_visuals(&self) -> Visuals {
         let mut v = Visuals::dark();
         let p = &self.palette;
         v.dark_mode = self.is_dark();
         v.override_text_color = Some(p.text_primary);
-        v.selection.bg_fill = p.selection;
-        v.selection.stroke = Stroke::new(1.0, p.caret);
-        v.text_cursor.stroke = Stroke::new(1.5, p.caret);
+        self.apply_text_visuals(&mut v);
         v.extreme_bg_color = p.bg_editor;
         v.panel_fill = p.bg_editor;
         v.widgets.noninteractive.bg_stroke = Stroke::new(0.0, Color32::TRANSPARENT);
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+        fn lum(c: Color32) -> f32 {
+            fn channel(v: u8) -> f32 {
+                let s = v as f32 / 255.0;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            }
+            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+        }
+        let (a, b) = (lum(a) + 0.05, lum(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn default_editor_accents_stand_out_on_paper_and_panels() {
+        for p in [Palette::light(), Palette::dark()] {
+            for (fg, bg, minimum) in [
+                (p.link, p.bg_editor, 4.5),
+                (p.accent_text, p.bg_selected, 4.5),
+                (p.caret, p.bg_editor, 3.0),
+                (p.accent, p.bg_editor, 3.0),
+                (p.accent, p.bg_panel, 3.0),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= minimum, "{fg:?} on {bg:?}: {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn dark_input_border_meets_three_to_one_contrast() {
+        let p = Palette::dark();
+        for surface in [p.bg_elevated, p.bg_editor] {
+            let ratio = contrast_ratio(p.input_border, surface);
+            assert!(
+                ratio >= 3.0,
+                "dark input border {ratio:.2}:1 against {surface:?}"
+            );
+        }
     }
 }

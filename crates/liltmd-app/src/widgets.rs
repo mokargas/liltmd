@@ -245,7 +245,7 @@ pub fn button(
             } else if hovered {
                 p.accent_hover
             } else {
-                p.accent
+                p.accent_fill
             };
             (bg, p.text_on_accent, Color32::TRANSPARENT)
         }
@@ -732,7 +732,7 @@ pub fn input_field(
     let pad_y = 6.0 * u;
     let output = egui::Frame::new()
         .fill(p.bg_editor)
-        .stroke(Stroke::new(1.0, p.border_strong))
+        .stroke(Stroke::new(1.0, p.input_border))
         .corner_radius(theme.radius(theme.metrics.radius_md))
         .inner_margin(egui::Margin::symmetric(pad_x as i8, pad_y as i8))
         .show(ui, |ui| {
