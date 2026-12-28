@@ -31,6 +31,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-28">
+      <description>
+        <p>Select text in Source, Visual, or Preview to highlight the matching text in the other panes. You can turn off synchronized selection in Workspace settings.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-27">
       <description>
         <p>The bundled MIT licence now credits LiltMD Contributors. The licence terms are unchanged.</p>

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+### Added
+
+- Select text in Source, Visual, or Preview to highlight the matching text in the other panes. Your active pane keeps focus and controls what you copy.
+- Selection sync is on by default. Turn it off under **Settings > Workspace > Synchronized selection** without changing synchronized scrolling.
+
 ## [0.2.1] - 2026-12-27
 
 ### Fixed

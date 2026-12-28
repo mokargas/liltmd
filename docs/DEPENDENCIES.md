@@ -4,7 +4,7 @@ LiltMD is distributed under the MIT License (see [`LICENSE`](../LICENSE)).
 This document records the direct dependencies, the bundled fonts, the
 transitive license landscape, and how to reproduce a release build.
 
-- Project version: `0.2.1`
+- Project version: `0.3.0`
 - Rust toolchain: current stable, tested with `1.100` (see [Reproducible builds](#reproducible-builds))
 - Dependency versions below reflect the committed `Cargo.lock` at the time of
   writing. `Cargo.lock` is the source of truth for exact versions.
@@ -181,9 +181,9 @@ is GPL-only or AGPL.
   - Windows: `pwsh packaging/windows/build-installer.ps1` (Inno Setup, or a
     portable zip fallback) -> `dist/`.
   - macOS: `bash packaging/macos/bundle.sh` -> `dist/LiltMD.app`,
-    `dist/liltmd-0.2.1-macos-<arch>.zip` and `dist/liltmd-0.2.1-macos-<arch>.dmg`.
-  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.2.1-linux-<arch>.tar.gz`,
-    `dist/liltmd_0.2.1_<debarch>.deb` when `dpkg-deb` is available, and an
+    `dist/liltmd-0.3.0-macos-<arch>.zip` and `dist/liltmd-0.3.0-macos-<arch>.dmg`.
+  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.3.0-linux-<arch>.tar.gz`,
+    `dist/liltmd_0.3.0_<debarch>.deb` when `dpkg-deb` is available, and an
     AppImage when `appimagetool` is already installed.
 
 ## Verification

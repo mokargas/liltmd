@@ -15,14 +15,14 @@
         cargo build --release -p liltmd-app
 
     Outputs are written to dist\:
-      * liltmd-0.2.1-windows-x64.zip        portable: exe + docs (always)
-      * liltmd-0.2.1-windows-x64-setup.exe  Inno Setup installer (when ISCC.exe
+      * liltmd-0.3.0-windows-x64.zip        portable: exe + docs (always)
+      * liltmd-0.3.0-windows-x64-setup.exe  Inno Setup installer (when ISCC.exe
                                            is found, or installed with
                                            -InstallInno)
 
 .PARAMETER Version
     Application version used for output file names and the installer's
-    version resource. Defaults to 0.2.1.
+    version resource. Defaults to 0.3.0.
 
 .PARAMETER ForceZip
     Skip Inno Setup even if ISCC.exe is installed and build only the portable
@@ -40,7 +40,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.2.1",
+    [string]$Version = "0.3.0",
     [switch]$ForceZip,
     [switch]$InstallInno
 )
