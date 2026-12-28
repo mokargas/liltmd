@@ -983,6 +983,7 @@ mod tests {
             let start = ui.cursor().min;
             ui.set_clip_rect(Rect::from_min_size(start, Vec2::new(width, 90.0)));
             let mut render_ctx = RenderCtx {
+                selection: &mut Default::default(),
                 theme: &theme,
                 typo: &typo,
                 mode: RenderMode::Preview,
@@ -1040,6 +1041,7 @@ mod tests {
             let start = ui.cursor().min;
             ui.set_clip_rect(Rect::from_min_size(start, Vec2::new(width, 200.0)));
             let mut render_ctx = RenderCtx {
+                selection: &mut Default::default(),
                 theme: &theme,
                 typo: &typo,
                 mode: RenderMode::Preview,

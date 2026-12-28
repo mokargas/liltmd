@@ -662,9 +662,9 @@ pub fn inline_job(
 }
 
 /// Like [`inline_job`], and also returns a map from each visible character
-/// index (in the resulting job text) to the absolute byte offset in `text` it
+/// index (in the resulting job text) to the absolute byte range in `text` it
 /// came from. Hidden markers take no slot; characters substituted for inline
-/// math map to the start of the math span. Used to translate a click in the
+/// math map to the entire math span. Used to translate a click in the
 /// rendered text into a caret position in the editable buffer.
 pub fn inline_job_mapped(
     text: &str,
@@ -674,7 +674,7 @@ pub fn inline_job_mapped(
     base: &InlineBase,
     wrap_width: f32,
     hide_markers: bool,
-) -> (egui::text::LayoutJob, Vec<usize>) {
+) -> (egui::text::LayoutJob, Vec<Range<usize>>) {
     let mut map = Vec::new();
     let job = inline_job_impl(
         text,
@@ -722,7 +722,7 @@ fn inline_job_impl(
     base: &InlineBase,
     wrap_width: f32,
     hide_markers: bool,
-    mut map: Option<&mut Vec<usize>>,
+    mut map: Option<&mut Vec<Range<usize>>>,
     marks: Option<&SearchHighlights<'_>>,
 ) -> egui::text::LayoutJob {
     let p = &theme.palette;
@@ -975,8 +975,8 @@ fn inline_job_impl(
             // Emit text before the math range in the current run style, then the unicode math.
             if mr.start > pos {
                 if let Some(m) = map.as_deref_mut() {
-                    for (off, _) in text[pos..mr.start].char_indices() {
-                        m.push(pos + off);
+                    for (off, ch) in text[pos..mr.start].char_indices() {
+                        m.push(pos + off..pos + off + ch.len_utf8());
                     }
                 }
                 if marks.is_some() {
@@ -993,7 +993,7 @@ fn inline_job_impl(
             math_style.kind = BaseKind::Serif;
             if let Some(m) = map.as_deref_mut() {
                 for _ in uni.chars() {
-                    m.push(mr.start);
+                    m.push(mr.clone());
                 }
             }
             let math_mark = mark_for_range(text, marks, mr);
@@ -1006,8 +1006,8 @@ fn inline_job_impl(
             continue;
         }
         if let Some(m) = map.as_deref_mut() {
-            for (off, _) in text[pos..seg_end].char_indices() {
-                m.push(pos + off);
+            for (off, ch) in text[pos..seg_end].char_indices() {
+                m.push(pos + off..pos + off + ch.len_utf8());
             }
         }
         if marks.is_some() {
@@ -1414,6 +1414,7 @@ pub fn estimate_math_height(ui: &Ui, src: &str, typo: &TypographySettings) -> f3
 
 /// Shared rendering context.
 pub struct RenderCtx<'a> {
+    pub selection: &'a mut crate::selection::SelectionSync,
     pub theme: &'a Theme,
     pub typo: &'a TypographySettings,
     pub mode: RenderMode,
@@ -1602,14 +1603,87 @@ fn render_block_inner(
     }
 }
 
+pub fn paint_mirror(
+    ui: &Ui,
+    galley: &mut Arc<egui::Galley>,
+    selection: Option<Range<usize>>,
+    content: &Range<usize>,
+    map: impl FnOnce() -> Vec<Range<usize>>,
+) {
+    let Some(bytes) = selection.filter(|s| s.start < content.end && s.end > content.start) else {
+        return;
+    };
+    let spans = map();
+    let start = spans.partition_point(|s| s.end <= bytes.start);
+    let end = spans.partition_point(|s| s.start < bytes.end);
+    crate::selection::paint(galley, ui.visuals(), start..end);
+}
+
+enum CardText {
+    Inline,
+    Verbatim,
+    Code,
+}
+
 fn paint_card_text(
     ui: &mut Ui,
-    ctx: &RenderCtx,
+    ctx: &mut RenderCtx,
     painter: &egui::Painter,
     pos: Pos2,
-    galley: Arc<egui::Galley>,
+    mut galley: Arc<egui::Galley>,
     color: egui::Color32,
+    text: &str,
+    content: &Range<usize>,
+    kind: CardText,
 ) {
+    let map = || match kind {
+        CardText::Inline => {
+            let base = InlineBase::body(ctx.theme, ctx.typo, false);
+            inline_job_mapped(
+                text,
+                content,
+                ctx.theme,
+                ctx.typo,
+                &base,
+                f32::INFINITY,
+                true,
+            )
+            .1
+        }
+        CardText::Verbatim => text[content.clone()]
+            .char_indices()
+            .map(|(i, c)| content.start + i..content.start + i + c.len_utf8())
+            .collect(),
+        CardText::Code => {
+            // build_code_job puts one newline between rows and pads empty rows
+            // with a space that consumes no source bytes.
+            let mut spans = Vec::new();
+            let mut start = content.start;
+            for raw in text[content.clone()].split_inclusive('\n') {
+                let line = raw.strip_suffix('\n').unwrap_or(raw);
+                let line = line.strip_suffix('\r').unwrap_or(line);
+                if line.is_empty() {
+                    spans.push(start..start);
+                }
+                spans.extend(
+                    line.char_indices()
+                        .map(|(i, c)| start + i..start + i + c.len_utf8()),
+                );
+                let end = start + raw.len();
+                if end < content.end {
+                    spans.push(start + line.len()..end);
+                }
+                start = end;
+            }
+            spans
+        }
+    };
+    let pane = if ctx.mode == RenderMode::Preview {
+        crate::workspace::Pane::Preview
+    } else {
+        crate::workspace::Pane::Visual
+    };
+    paint_mirror(ui, &mut galley, ctx.selection.mirror(pane), content, map);
     if ctx.mode == RenderMode::Preview {
         let id = ui.next_auto_id();
         ui.skip_ahead_auto_ids(1);
@@ -1619,6 +1693,7 @@ fn paint_card_text(
             id,
             Sense::click_and_drag(),
         );
+        ctx.selection.label(ui, &response, pos, &galley, map);
         egui::text_selection::LabelSelectionState::label_text_selection(
             ui,
             &response,
@@ -1643,9 +1718,16 @@ fn render_inline_block(
     marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
     let hide = ctx.mode == RenderMode::Preview || !ctx.show_markers;
-    let galley = inline_galley_with_marks(
+    let mut galley = inline_galley_with_marks(
         ui, text, content, ctx.theme, ctx.typo, &base, width, hide, marks,
     );
+    let map = || inline_job_mapped(text, content, ctx.theme, ctx.typo, &base, width, hide).1;
+    let pane = if ctx.mode == RenderMode::Preview {
+        crate::workspace::Pane::Preview
+    } else {
+        crate::workspace::Pane::Visual
+    };
+    paint_mirror(ui, &mut galley, ctx.selection.mirror(pane), content, map);
     let size = galley.size();
     let sense = if ctx.mode == RenderMode::Preview {
         Sense::click_and_drag()
@@ -1659,6 +1741,7 @@ fn render_inline_block(
         ..Default::default()
     };
     if ctx.mode == RenderMode::Preview {
+        ctx.selection.label(ui, &response, rect.min, &galley, map);
         egui::text_selection::LabelSelectionState::label_text_selection(
             ui,
             &response,
@@ -1925,6 +2008,9 @@ fn render_code_card(
         origin,
         Arc::clone(&galley),
         p.text_primary,
+        text,
+        &cb.content,
+        CardText::Code,
     );
 
     let mut out = BlockOutput {
@@ -2332,6 +2418,8 @@ fn render_table(
                 galley,
                 align,
                 pad_x,
+                text,
+                &row.cells.get(c).map_or(0..0, |cell| cell.content.clone()),
             );
             x += col_width;
         }
@@ -2360,12 +2448,14 @@ fn render_table(
 
 fn paint_table_cell(
     ui: &mut Ui,
-    ctx: &RenderCtx,
+    ctx: &mut RenderCtx,
     painter: &egui::Painter,
     rect: Rect,
     galley: Arc<egui::Galley>,
     align: Alignment,
     pad_x: f32,
+    text: &str,
+    content: &Range<usize>,
 ) {
     let g = galley.size();
     let x = match align {
@@ -2381,6 +2471,9 @@ fn paint_table_cell(
         Pos2::new(x, y),
         galley,
         ctx.theme.palette.text_primary,
+        text,
+        content,
+        CardText::Inline,
     );
 }
 
@@ -2540,6 +2633,9 @@ fn render_frontmatter(
             ),
             key_galley,
             p.accent_text,
+            text,
+            &entry.key_range,
+            CardText::Verbatim,
         );
         let max_val_w = (width - pad * 3.0 - key_w).max(60.0);
         let val_galley = marked_label_galley(
@@ -2563,6 +2659,9 @@ fn render_frontmatter(
             ),
             val_galley,
             p.text_secondary,
+            text,
+            &entry.value_range,
+            CardText::Verbatim,
         );
         y += row_h;
     }
@@ -2624,6 +2723,9 @@ fn render_raw_card(
         Pos2::new(rect.left() + 14.0, rect.top() + 34.0),
         galley,
         p.text_secondary,
+        text,
+        content,
+        CardText::Verbatim,
     );
     let mut out = BlockOutput {
         rect,
@@ -2879,6 +2981,7 @@ mod tests {
                     Vec2::new(450.0, depth),
                 ));
                 let mut rt = RenderCtx {
+                    selection: &mut Default::default(),
                     theme: &theme,
                     typo: &typo,
                     mode: RenderMode::Preview,
@@ -2923,6 +3026,7 @@ mod tests {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 ui.set_width(width);
                 let mut rt = RenderCtx {
+                    selection: &mut Default::default(),
                     theme,
                     typo: &typo,
                     mode: RenderMode::Preview,

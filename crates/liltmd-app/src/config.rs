@@ -146,6 +146,7 @@ pub struct Config {
     pub restore_session: bool,
     /// Disable UI animations (switch knob, drag overlays).
     pub reduce_motion: bool,
+    pub sync_selection: bool,
     pub last_dir: Option<PathBuf>,
     pub show_welcome_on_start: bool,
 }
@@ -170,6 +171,7 @@ impl Default for Config {
             sidebar_tab: "outline".into(),
             restore_session: true,
             reduce_motion: false,
+            sync_selection: true,
             last_dir: None,
             show_welcome_on_start: true,
         }
@@ -255,6 +257,7 @@ mod tests {
         assert_eq!(paths.recovery_dir, legacy.join("recovery"));
         let cfg = Config::load(&paths);
         assert_eq!(cfg.theme_family, "liltmd");
+        assert!(cfg.sync_selection);
         assert_eq!(cfg.recent_files, [PathBuf::from("notes.md")]);
         fs::create_dir(&current).unwrap();
         assert_eq!(profile_dir(root.path()), current);
@@ -272,6 +275,7 @@ mod tests {
         };
         let mut cfg = Config::default();
         cfg.theme = ThemeMode::Dark;
+        cfg.sync_selection = false;
         cfg.typography.doc_font_size = 19.0;
         cfg.touch_recent(Path::new("/tmp/a.md"));
         cfg.touch_recent(Path::new("/tmp/b.md"));

@@ -23,6 +23,7 @@ mod config;
 mod doc;
 mod fonts;
 mod rich;
+mod selection;
 mod settings_ui;
 mod sync;
 mod theme;

@@ -460,6 +460,20 @@ impl LiltMdApp {
                                 }
                             },
                         );
+                        widgets::setting_row(
+                            ui,
+                            &theme,
+                            "Synchronized selection",
+                            "Highlight selected text in the other views",
+                            switch_w,
+                            |ui| {
+                                let enabled = self.cfg.sync_selection;
+                                if widgets::switch(ui, &theme, enabled, "Synchronized selection").clicked() {
+                                    self.cfg.sync_selection = !enabled;
+                                    self.cfg_dirty = true;
+                                }
+                            },
+                        );
                         ui.add_space(4.0 * u);
                         dialog_subheading(ui, &theme, "Toolbar groups");
                         let groups = [

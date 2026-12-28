@@ -91,6 +91,7 @@ pub fn show(
         .as_mut()
         .filter(|edit| edit.base_rev != rev && !edit.is_math);
 
+    sync.selection.begin_preview(ui);
     let output = scroll.show(ui, |ui| {
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg_editor);
         ui.horizontal(|ui| {
@@ -139,6 +140,7 @@ pub fn show(
                             cache,
                             doc.doc.path.as_deref(),
                             marks,
+                            &mut sync.selection,
                         );
                         let h = h.max(1.0);
                         height_cache.insert(block.range.start, h);
@@ -158,6 +160,7 @@ pub fn show(
         });
     });
 
+    sync.selection.end_preview(ui);
     doc.preview.height_cache = height_cache;
     doc.visual.view.code_cache = code_cache;
     let offset = output.state.offset();
@@ -207,6 +210,7 @@ fn render_preview_block(
     code_cache: &mut crate::rich::CodeCache,
     doc_path: Option<&Path>,
     marks: Option<&SearchHighlights<'_>>,
+    selection: &mut crate::selection::SelectionSync,
 ) -> f32 {
     // Standalone images get a real image widget instead of a text chip.
     if let BlockKind::Paragraph { content } = &block.kind {
@@ -218,6 +222,7 @@ fn render_preview_block(
         theme,
         typo: typography,
         mode: RenderMode::Preview,
+        selection,
         column_width: col_width,
         code_cache,
         quote: false,

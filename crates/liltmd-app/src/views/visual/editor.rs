@@ -402,7 +402,7 @@ pub(super) fn render_code_editor(
     edit: &mut CodeEdit,
     width: f32,
     cache: &mut rich::CodeCache,
-) -> (f32, Rect) {
+) -> (f32, Rect, Option<std::ops::Range<usize>>) {
     let p = &theme.palette;
     let mono_size = (typography.doc_font_size * 0.86).clamp(11.5, 16.0);
     let lang = match &edit.block.kind {
@@ -508,7 +508,7 @@ pub(super) fn render_code_editor(
                 .lock_focus(true)
                 .layouter(&mut layouter)
                 .show(ui);
-            out.galley.size().y.max(mono_size * 1.58)
+            crate::selection::editor_bytes(&out, &edit.buffer, edit.content.start)
         });
     let rect = inner.response.rect;
     let label = if edit.is_math {
@@ -533,7 +533,7 @@ pub(super) fn render_code_editor(
         p.text_tertiary,
     );
     edit.editor_rect = Some(rect);
-    (rect.height(), rect)
+    (rect.height(), rect, inner.inner)
 }
 
 // ---------------------------------------------------------------------------

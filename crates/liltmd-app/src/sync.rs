@@ -76,6 +76,7 @@ const LEGACY_BYTE_TOLERANCE: usize = 48;
 
 #[derive(Debug, Clone)]
 pub struct SyncState {
+    pub selection: crate::selection::SelectionSync,
     pub enabled: bool,
     /// Current shared anchor (byte offset).
     pub anchor_byte: usize,
@@ -93,6 +94,7 @@ pub struct SyncState {
 impl Default for SyncState {
     fn default() -> Self {
         Self {
+            selection: Default::default(),
             enabled: true,
             anchor_byte: 0,
             driver: None,
@@ -192,6 +194,7 @@ impl SyncState {
 
     /// Reset sync state (e.g. after switching documents).
     pub fn reset(&mut self, top_byte: usize) {
+        self.selection = Default::default();
         self.anchor_byte = top_byte;
         self.pending = [None; 3];
         self.following = [None; 3];

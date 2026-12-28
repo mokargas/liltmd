@@ -210,6 +210,155 @@ fn source_click_tints_only_the_wrapped_caret_row() {
     }
 }
 
+fn check_selection_sync(preset: &str, markdown: &str, from_preview: bool) {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset(preset);
+    app.docs.push(OpenDoc::new_untitled(markdown));
+    app.sync.enabled = false;
+    let focused = std::cell::Cell::new(true);
+    let draw = |app: &mut LiltMdApp, events| {
+        let input = egui::RawInput {
+            focused: focused.get(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 600.))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.handle_shortcuts(&ctx);
+            app.show_central(ui);
+        });
+        output.textures_delta.clear();
+        output
+    };
+    draw(&mut app, vec![]);
+    let mut out = draw(&mut app, vec![]);
+    let divider = if preset == "WYSIWYG" {
+        1100. * 0.56
+    } else {
+        1100. * 0.5
+    };
+    if preset == "WYSIWYG" && !from_preview {
+        let pos = painted_text(&out)
+            .find(|t| t.pos.x < divider && t.galley.text().contains("café"))
+            .unwrap()
+            .visual_bounding_rect()
+            .center();
+        draw(&mut app, vec![Event::PointerMoved(pos), button(pos, true)]);
+        draw(&mut app, vec![button(pos, false)]);
+        draw(&mut app, vec![]);
+        out = draw(&mut app, vec![]);
+    }
+    // Select the last occurrence, even if the two panes display different markup.
+    let last_word = |text: &str| text.rsplit_once("café").unwrap().0.chars().count();
+    let label = painted_text(&out)
+        .find(|t| t.galley.text().contains("café") && (t.pos.x > divider) == from_preview)
+        .unwrap();
+    let first = last_word(label.galley.text());
+    let at = |i| {
+        label.pos
+            + label
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(i))
+                .center()
+                .to_vec2()
+    };
+    let (start, end) = (at(first + 4), at(first));
+    draw(
+        &mut app,
+        vec![Event::PointerMoved(start), button(start, true)],
+    );
+    draw(&mut app, vec![Event::PointerMoved(end)]);
+    draw(&mut app, vec![button(end, false)]);
+    let out = draw(&mut app, vec![Event::Copy]);
+    assert!(out
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == "café")));
+    let selected_color = app.theme.palette.selection_text;
+    let selected = |out: &FullOutput| {
+        let label = painted_text(out)
+            .find(|t| t.galley.text().contains("café") && (t.pos.x > divider) != from_preview)
+            .unwrap();
+        let mut indices = Vec::new();
+        let mut offset = 0;
+        for row in &label.galley.rows {
+            for (i, g) in row.glyphs.iter().enumerate() {
+                if !g.chr.is_whitespace()
+                    && row.visuals.mesh.vertices[g.first_vertex as usize].color == selected_color
+                {
+                    indices.push(offset + i);
+                }
+            }
+            offset += row.glyphs.len() + usize::from(row.ends_with_newline);
+        }
+        (last_word(label.galley.text()), indices)
+    };
+    let (start, indices) = selected(&out);
+    assert_eq!(
+        indices,
+        (start..start + 4).collect::<Vec<_>>(),
+        "{markdown}, from preview: {from_preview}"
+    );
+    draw(&mut app, vec![key(Key::ArrowRight, Modifiers::SHIFT)]);
+    let shortened = draw(&mut app, vec![Event::Copy]);
+    assert!(shortened
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == "afé")));
+    assert_eq!(
+        selected(&shortened).1,
+        (start + 1..start + 4).collect::<Vec<_>>()
+    );
+    focused.set(false);
+    assert_eq!(selected(&draw(&mut app, vec![])), selected(&shortened));
+    focused.set(true);
+    app.cfg.sync_selection = false;
+    assert!(selected(&draw(&mut app, vec![])).1.is_empty());
+    assert_eq!(app.docs[0].doc.text(), markdown);
+}
+
+#[test]
+fn split_selection_sync_tracks_the_right_occurrence_in_both_directions() {
+    let markdown = "café **[café](url)** end";
+    for from_preview in [true, false] {
+        check_selection_sync("Split", markdown, from_preview);
+    }
+}
+
+#[test]
+fn selection_sync_after_blank_code_lines() {
+    for from_preview in [false, true] {
+        for newline in ["\n", "\r\n"] {
+            let markdown = ["```text", "a", "", "café café end", "```"].join(newline);
+            check_selection_sync("Split", &markdown, from_preview);
+        }
+    }
+}
+
+#[test]
+fn selection_sync_in_raw_html_with_crlf() {
+    for from_preview in [false, true] {
+        check_selection_sync("Split", "<div>\r\ncafé café end\r\n</div>", from_preview);
+    }
+}
+
+#[test]
+fn visual_selection_sync_in_both_directions() {
+    for markdown in [
+        "café café end",
+        "```text\ncafé café end\n```",
+        "| Name |\n| --- |\n| café café end |",
+    ] {
+        for from_preview in [true, false] {
+            check_selection_sync("WYSIWYG", markdown, from_preview);
+        }
+    }
+}
+
 #[test]
 fn source_drag_keeps_press_anchor_and_hides_caret_tint() {
     for count in [1250, 12] {

@@ -49,6 +49,7 @@ impl TableUiState {
 }
 
 pub struct TableOutput {
+    pub selection: Option<std::ops::Range<usize>>,
     pub height: f32,
     pub rect: Rect,
     pub edits: Vec<Transaction>,
@@ -88,6 +89,7 @@ pub fn show_table(
     table: &TableBlock,
     state: &mut TableUiState,
     width: f32,
+    mirror: Option<std::ops::Range<usize>>,
 ) -> TableOutput {
     let p = &theme.palette;
     let pad_x = PAD_X;
@@ -287,6 +289,7 @@ pub fn show_table(
     };
 
     let mut edit_rect: Option<Rect> = None;
+    let mut selection = None;
     let mut cell_rects: Vec<(Option<usize>, usize, Rect)> = Vec::new();
 
     for row_idx in 0..row_count {
@@ -368,6 +371,9 @@ pub fn show_table(
                         state.focus_requested = false;
                     }
                     edit_rect = Some(cell_rect);
+                    selection = cell_model.and_then(|cell| {
+                        crate::selection::editor_bytes(&out, &state.buffer, cell.content.start)
+                    });
                     // Keyboard navigation.
                     let enter = child.input(|i| i.key_pressed(egui::Key::Enter));
                     let tab = child.input(|i| i.key_pressed(egui::Key::Tab));
@@ -385,7 +391,7 @@ pub fn show_table(
                     }
                 } else if row_in_clip {
                     if let Some(cell) = cell_model {
-                        let galley = table::layout_cell_galley(
+                        let mut galley = table::layout_cell_galley(
                             ui,
                             text,
                             &cell.content,
@@ -394,6 +400,24 @@ pub fn show_table(
                             base,
                             col_width - pad_x * 2.0,
                             true,
+                        );
+                        crate::rich::paint_mirror(
+                            ui,
+                            &mut galley,
+                            mirror.clone(),
+                            &cell.content,
+                            || {
+                                crate::rich::inline_job_mapped(
+                                    text,
+                                    &cell.content,
+                                    theme,
+                                    typo,
+                                    base,
+                                    col_width - pad_x * 2.0,
+                                    true,
+                                )
+                                .1
+                            },
                         );
                         let g = galley.size();
                         let gx = cell_text_x(cell_rect, g.x, pad_x, align);
@@ -519,6 +543,7 @@ pub fn show_table(
         state.restore_selection = None;
     }
     TableOutput {
+        selection,
         height: (y - start.y).max(1.0),
         rect: table_rect,
         edits,
@@ -589,7 +614,7 @@ mod tests {
             let top = ui.cursor().min;
             ui.set_clip_rect(Rect::from_min_size(top, Vec2::new(width, clip_height)));
             out = Some(show_table(
-                ui, theme, typo, text, block, table, state, width,
+                ui, theme, typo, text, block, table, state, width, None,
             ));
         });
         output.textures_delta.clear();

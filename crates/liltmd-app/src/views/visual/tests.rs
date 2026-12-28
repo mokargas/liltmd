@@ -383,6 +383,7 @@ fn code_card_click_inserts_at_clicked_line_after_blank_and_crlf() {
                 return;
             }
             let mut rt = RenderCtx {
+                selection: &mut Default::default(),
                 theme: &theme,
                 typo: &typo,
                 mode: RenderMode::Visual,
@@ -804,7 +805,7 @@ fn structural_enter_selection_is_one_utf8_safe_transaction() {
 
 #[test]
 fn click_mapping_past_last_glyph_is_content_end() {
-    let map = [2, 3, 4, 5];
+    let map = [2..3, 3..4, 4..5, 5..6];
     assert_eq!(mapped_click_byte(&map, 0, 8), 2);
     assert_eq!(mapped_click_byte(&map, 3, 8), 5);
     assert_eq!(mapped_click_byte(&map, 4, 8), 8);

@@ -1386,6 +1386,13 @@ impl LiltMdApp {
         if !self.search.query.is_empty() {
             self.refresh_search();
         }
+        let doc = &self.docs[self.active];
+        self.sync.selection.bind(
+            self.active_view
+                .filter(|_| self.cfg.sync_selection && doc.parsed_is_current()),
+            doc.doc.id,
+            doc.doc.revision(),
+        );
         let search = crate::rich::SearchHighlights::new(
             &self.search.matches,
             self.search.active,

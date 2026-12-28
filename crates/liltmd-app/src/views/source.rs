@@ -18,6 +18,7 @@ use crate::fonts;
 use crate::rich::SearchHighlights;
 use crate::sync::{SyncState, ViewKind};
 use crate::theme::{Theme, TypographySettings};
+use crate::workspace::Pane;
 
 #[derive(Debug, Clone)]
 pub struct RunStyle {
@@ -1714,19 +1715,25 @@ pub fn show(
             visible_range.end = visible_range.end.max(m.end);
         }
     }
+    let mirrored = sync.selection.mirror(Pane::Source);
+    let style = ui.style().clone();
     let apply_marks = |base: Arc<egui::Galley>, text: &str| -> Arc<egui::Galley> {
-        if let Some(marks) = active_search {
-            if let Some(highlighted) = crate::rich::source_galley_with_highlights(
-                &base,
-                text,
-                marks,
-                visible_range.clone(),
-                theme,
-            ) {
-                return highlighted;
-            }
+        let mut painted = active_search
+            .and_then(|marks| {
+                crate::rich::source_galley_with_highlights(
+                    &base,
+                    text,
+                    marks,
+                    visible_range.clone(),
+                    theme,
+                )
+            })
+            .unwrap_or(base);
+        if let Some(bytes) = &mirrored {
+            let chars = byte_to_char_index(text, bytes.start)..byte_to_char_index(text, bytes.end);
+            crate::selection::paint(&mut painted, &style.visuals, chars);
         }
-        base
+        painted
     };
 
     let output = scroll.show(ui, |ui| {
@@ -1871,6 +1878,8 @@ pub fn show(
     }
 
     // Cursor position in bytes.
+    let selected = crate::selection::editor_bytes(&edit_out, &doc.source.mirror, 0);
+    sync.selection.report(ui, Pane::Source, selected);
     if let Some(range) = &edit_out.cursor_range {
         let idx = range.primary.index.0;
         doc.source.cursor = char_index_to_byte(&doc.source.mirror, idx);
@@ -2600,24 +2609,20 @@ fn show_windowed(
         }
 
         let mut painted = Arc::clone(&galley);
-        if let Some((s, e)) = doc.source.selection {
+        let selected = doc
+            .source
+            .selection
+            .filter(|_| ui.memory(|m| m.has_focus(editor_id)))
+            .map(|(s, e)| s..e);
+        sync.selection.report(ui, Pane::Source, selected.clone());
+        if let Some(bytes) = selected.or_else(|| sync.selection.mirror(Pane::Source)) {
+            let (s, e) = (bytes.start, bytes.end);
             let s = clamp_to_char(mirror, s).clamp(slice_start, slice_end);
             let e = clamp_to_char(mirror, e).clamp(slice_start, slice_end);
             if s < e {
                 let local_s = byte_to_char_index(slice_text, s - slice_start);
                 let local_e = byte_to_char_index(slice_text, e - slice_start);
-                if local_s < local_e {
-                    let range = egui::text_selection::CCursorRange::two(
-                        CCursor::new(local_s),
-                        CCursor::new(local_e),
-                    );
-                    egui::text_selection::visuals::paint_text_selection(
-                        &mut painted,
-                        ui.visuals(),
-                        &range,
-                        None,
-                    );
-                }
+                crate::selection::paint(&mut painted, ui.visuals(), local_s..local_e);
             }
         }
         painter.galley(galley_pos, painted, p.text_primary);

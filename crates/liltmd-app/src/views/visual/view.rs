@@ -271,6 +271,7 @@ pub fn show(
     let text = Arc::clone(&doc.parsed_text);
     let mut editor_rect_this_frame: Option<Rect> = None;
     let mut code_rect_this_frame: Option<Rect> = None;
+    let mut selected = None;
     let mut drag = view
         .drag
         .take()
@@ -371,24 +372,28 @@ pub fn show(
                         // Only one table is "live" (editable) at a time; other
                         // tables use a scratch state so a click can activate them.
                         let is_live = table_state.top_block == i && (table_state.active() || table_state.keep_alive);
+                        let mirror = sync.selection.mirror(crate::workspace::Pane::Visual);
                         let tout = if !current {
                             // Keep the same layout without allowing edits against old cell ranges.
                             ui.scope(|ui| {
                                 ui.visuals_mut().disabled_alpha = 1.0;
                                 ui.disable();
                                 let mut scratch = TableUiState { top_block: i, ..Default::default() };
-                                table_ui::show_table(ui, theme, typography, &text, block, table, &mut scratch, col_width)
+                                table_ui::show_table(ui, theme, typography, &text, block, table, &mut scratch, col_width, mirror)
                             }).inner
                         } else if is_live {
-                            table_ui::show_table(ui, theme, typography, &text, block, table, &mut table_state, col_width)
+                            table_ui::show_table(ui, theme, typography, &text, block, table, &mut table_state, col_width, mirror)
                         } else {
                             let mut scratch = TableUiState { top_block: i, ..Default::default() };
-                            let out = table_ui::show_table(ui, theme, typography, &text, block, table, &mut scratch, col_width);
+                            let out = table_ui::show_table(ui, theme, typography, &text, block, table, &mut scratch, col_width, mirror);
                             if scratch.active() {
                                 table_state = scratch;
                             }
                             out
                         };
+                        if tout.selection.is_some() {
+                            selected = tout.selection;
+                        }
                         pending_edits.extend(tout.edits);
                         let end_cursor = ui.cursor().min;
                         block_out.rect = tout.rect;
@@ -400,7 +405,8 @@ pub fn show(
                         }
                     } else if code_editing_here {
                         let edit = code_edit_slot.as_mut().unwrap();
-                        let (h, rect) = render_code_editor(ui, theme, typography, edit, col_width, &mut code_cache);
+                        let (h, rect, selection) = render_code_editor(ui, theme, typography, edit, col_width, &mut code_cache);
+                        selected = selection;
                         code_rect_this_frame = Some(rect);
                         block_out.rect = rect;
                         block_out.height = h;
@@ -413,6 +419,7 @@ pub fn show(
                             theme,
                             typo: typography,
                             mode: RenderMode::Visual,
+                            selection: &mut sync.selection,
                             column_width: col_width,
                             code_cache: &mut code_cache,
                             quote: false,
@@ -426,6 +433,7 @@ pub fn show(
                             theme,
                             typo: typography,
                             mode: RenderMode::Visual,
+                            selection: &mut sync.selection,
                             column_width: col_width,
                             code_cache: &mut code_cache,
                             quote: false,
@@ -445,6 +453,7 @@ pub fn show(
                             theme,
                             typo: typography,
                             mode: RenderMode::Visual,
+                            selection: &mut sync.selection,
                             column_width: col_width,
                             code_cache: &mut code_cache,
                             quote: false,
@@ -791,5 +800,18 @@ pub fn show(
         }
     }
 
+    let inline_selection = view.active_edit.as_ref().and_then(|edit| {
+        let (s, e) = edit.selection_chars?;
+        let start = edit.content.start;
+        Some(
+            start + super::edit_state::char_to_byte(&edit.buffer, s)
+                ..start + super::edit_state::char_to_byte(&edit.buffer, e),
+        )
+    });
+    sync.selection.report(
+        ui,
+        crate::workspace::Pane::Visual,
+        selected.or(inline_selection),
+    );
     doc.visual.view = view;
 }

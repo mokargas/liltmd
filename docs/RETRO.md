@@ -289,6 +289,14 @@ The original autofocus check covered only Visual. A Windows run with `--demo new
 
 After 0.2.0 shipped, the Windows licence screen still showed the old project name. Setup displays and installs the root `LICENSE` file, so we corrected the contributor name there.
 
+## Selection in split views
+
+Preview copied the right text after Shift+Right, but the other pane still highlighted the original drag. The mirror now follows keyboard changes as well as pointer movement. Inactive Visual tables also receive the highlight without enabling cell editing. Interaction tests compare copied text and painted characters in both directions, including repeated words, links, code and table cells.
+
+Desktop captures also exposed a mismatch when the window lost focus. Mirrored selections now follow the editor that owns the selection, just as egui paints it, even when another window is active.
+
+Selecting `café` after a blank code line or a CRLF in raw HTML highlighted only `caf` in the other pane. Code cards now map blank-line padding to zero source bytes and each displayed newline to the full line ending. Raw cards preserve both characters of a CRLF. The interaction tests check the highlighted characters on every row.
+
 ## Remaining limitations and follow-ups
 
 - Edits across blocks or changes to fence structure can still require a full parse. On large files, Preview and Visual can lag until the worker catches up.

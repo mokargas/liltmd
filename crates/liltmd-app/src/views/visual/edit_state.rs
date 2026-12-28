@@ -514,15 +514,13 @@ pub(super) fn inject_synthetic_leaf(parsed: &mut ParsedDoc, edit: &mut InlineEdi
     edit.block = leaf;
 }
 
-pub(super) fn mapped_click_byte(map: &[usize], rendered_idx: usize, content_len: usize) -> usize {
-    if rendered_idx >= map.len() {
-        content_len
-    } else {
-        map.get(rendered_idx)
-            .copied()
-            .unwrap_or(content_len)
-            .min(content_len)
-    }
+pub(super) fn mapped_click_byte(
+    map: &[Range<usize>],
+    rendered_idx: usize,
+    content_len: usize,
+) -> usize {
+    map.get(rendered_idx)
+        .map_or(content_len, |r| r.start.min(content_len))
 }
 
 pub(super) fn hard_break_for_text(text: &str) -> &'static str {
