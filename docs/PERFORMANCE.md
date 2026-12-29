@@ -173,12 +173,29 @@ Each run prints 40 samples in microseconds per position after 20 warm-up frames.
 
 Absolute times varied, but the slowest cached run median beat the fastest baseline median at both positions. The editor reuses eight-line layouts when the text and incoming syntax state match. It still scans the buffer and joins all rows for one `TextEdit`. Adding a newline can shift later batches, and opening a multiline comment can change highlighting through the viewport. These timings cover local identifier edits, not those cases.
 
+### 3.7 Background parsing and bounded layout
+
+On Windows x64, we compared the release build saved before this pass with the integrated build. We alternated which build ran first across five rounds per case (60 runs). Each report had at least 80 frames, 40 edit samples, 40 added bytes and matching final line and block counts for its case. Values are medians of the five reports, before → after. RSS is the working set at report time, not peak memory.
+
+| Case | UI p90 (ms) | UI p99 (ms) | UI max (ms) | Edit-to-parse p50 (ms) | RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `medium-source` | 11.18 → 2.85 | 16.66 → 4.68 | 27.67 → 4.90 | 9.75 → 16.08 | 270.3 → 260.5 |
+| `long-line-source` | 47.90 → 0.40 | 54.36 → 1.68 | 57.68 → 4.24 | 0.94 → 16.33 | 347.7 → 256.2 |
+| `table-default` | 7.29 → 0.82 | 9.41 → 3.29 | 124.09 → 5.43 | 6.00 → 16.06 | 259.8 → 255.8 |
+| `large-wysiwyg` | 5.67 → 1.27 | 7.21 → 4.25 | 29.71 → 29.20 | 3.92 → 15.72 | 267.0 → 267.9 |
+| `mixed-source` | 3.04 → 3.09 | 45.17 → 46.34 | 52.09 → 52.54 | 15.40 → 15.35 | 277.4 → 277.3 |
+| `huge-reading` | 5.18 → 5.19 | 6.50 → 6.65 | 29.32 → 29.17 | 13.82 → 13.95 | 279.7 → 276.8 |
+
+The largest gains came from bounding the work for one 256 KiB line and a 2,000-row table. Across the five runs, long-line p90 ranged from 45.41–59.83 ms before and 0.37–0.42 ms after. Table maxima ranged from 122.08–139.54 ms before and 5.13–7.05 ms after.
+
+The first four cases now parse on a worker. The UI spends less time blocked but accepts the result around one frame later, sometimes missing the 16 ms edit-to-parse target. The 2 MiB mixed document still has slow frames and its UI p50 rose from 1.54 to 2.32 ms. These runs do not measure Find or recovery scanning: the harness appends at EOF and skips startup recovery.
+
 ## 4. What was done to get there
 
 - **Per-block source highlighting.** The first Source implementation applied syntax styles to a whole-document run list (`set_range` rebuilt the run vector on every style change), which is O(blocks × runs) and made the Source preset take 240–680 ms per frame on the 164 KB document. `build_markdown_job_range` now computes local run lists per top-level block, reuses unchanged blocks through `StyleCache`, and appends them in order; source frame time dropped to ~10 ms p50 and the 1.6 MB document became usable at all. The same per-block approach is used by the Visual inline highlight job.
 - **Virtualized Visual and Preview.** Both views keep `positions: Vec<(start_byte, top, height)>` from the previous frame, measure heights once per block and cache them by start byte (invalidated when the parsed revision changes), and only render blocks within the viewport ± 700–900 px, estimating the rest with `rich::estimate_block_height`. Synchronized-scroll targets and the top-visible-block anchor are computed from the cached positions rather than from laid-out widgets.
 - **Revision-keyed caches.** The source mirror, preview text, visual text, measured heights and inline jobs are keyed by document/parse revision and only updated when it changes; incremental edits are applied through the 512-entry revision log instead of copying the rope. The syntax-highlight cache looks up each code block by content start and checks the exact source and language before reuse. An earlier version cleared it on every keystroke, which forced all 100 code blocks to be re-highlighted on each typed character (p90 26 ms, max 52 ms on the 160 KB document). With the persistent cache and per-block source styling, Source p90 dropped to ~14 ms.
-- **Background parsing and recovery.** Documents above `SYNC_PARSE_LIMIT` (400 KB) send a copy-on-write rope snapshot to the parse worker. The worker skips superseded revisions and converts the snapshot to text; it reuses the previous parse when a single-line edit is confined to one top-level paragraph, a plain paragraph is appended at EOF after a blank line, or the content of a closed top-level fenced code block is edited and still parses identically. Other edits fall back to a full `comrak` parse. The recovery worker also converts periodic snapshots to text off the UI thread.
+- **Background parsing and recovery.** Above `SYNC_PARSE_LIMIT` (96 KiB), the parse worker receives a copy-on-write rope snapshot on file open and on edits. The worker skips superseded revisions and converts the snapshot to text; it reuses the previous parse when a single-line edit is confined to one top-level paragraph, a plain paragraph is appended at EOF after a blank line, or the content of a closed top-level fenced code block is edited and still parses identically. Other edits fall back to a full `comrak` parse. The recovery worker also converts periodic snapshots to text off the UI thread.
 - **Minimal edits.** Typing a character produces one `TextEdit` splice from `minimal_diff`; the Rope updates in O(log n). Undo coalescing keeps the history small.
 - **Event-driven painting.** Repaints are requested for background parse work, automation, focus/toast timers and UI state changes; an idle window does not redraw continuously (egui + wgpu present on demand).
 - **Native painter renderers.** Each egui context caches up to 64 math layouts and 32 layouts per Mermaid diagram kind. Math sources over 16 KiB and Mermaid sources over 32 KiB bypass these caches. The renderer looks up text galleys at paint time so cached geometry cannot hold stale font atlas references.
@@ -186,24 +203,26 @@ Absolute times varied, but the slowest cached run median beat the fastest baseli
 ## 5. Known limits
 
 - **Parsing:** edits outside the incremental path, including changes across blocks, can still require a full `comrak` parse. On large documents the worker can lag behind typing.
-- Source and Split use a single `TextEdit` for small documents. Above 96 KiB or 1,200 lines, Source lays out a window of lines. A single very long line can still cost more than a frame.
+- Source and Split use a single `TextEdit` for small documents. Above 96 KiB or 1,200 lines, Source lays out a window of lines and splits oversized lines into UTF-8-safe chunks of about 4 KiB for display only.
+- Large tables sample rows for column widths and measure visible rows plus overscan. Estimated heights for wrapped rows can change as those rows scroll into view.
 - **First paint** can still exceed the frame budget for a large table or a single long code block. The p50 improvements in section 3.2 do not eliminate these stalls.
 - **Memory** grows with the egui font atlas, glyph cache and image cache; RSS at 1.6 MB was ~303 MiB in the Section 2 pass and 282–296 MiB in the Section 2.4 reports, not a function of document size alone.
-- **Scope:** Sections 2 and 2.4 report single runs. Sections 3.2–3.4 and 3.6 compare five runs per build and case. Frame times cover the UI loop on one machine, not GPU presentation or input-to-photon latency.
+- **Search:** Find runs in the background on large documents. Replace All can still search and edit the entire document on the UI thread. Closing the app can wait for an in-progress search.
+- **Scope:** Sections 2 and 2.4 report single runs. Sections 3.2 to 3.4, 3.6, and 3.7 compare five runs per build and case. Frame times cover the UI loop on one machine, not GPU presentation or input-to-photon latency.
 
 ## 6. Reproducing
 
 ```bash
 # 1. Build the release binary
 cargo build --locked --release -p liltmd-app
-# 2. Generate five documents and run the twelve benchmark cases
+# 2. Generate seven documents and run the fourteen benchmark cases
 pwsh scripts/bench.ps1 -SkipBuild -OutDir target/bench-current
 # 3. Or run a single configuration by hand
 python scripts/gen_bench_docs.py
 cargo run --locked --release -p liltmd-app -- --bench --open scripts/bench-data/bench-large.md --preset wysiwyg --bench-out report.json
 ```
 
-`scripts/gen_bench_docs.py` writes the original `bench-large.md` and `bench-huge.md` plus three stress cases under `scripts/bench-data/`. `bench-mixed.md` has 2 MiB of sections, lists, tables and code. `bench-table.md` has one five-column table with 2,000 body rows. `bench-code.md` has one Rust function with 2,000 assignments. Each stress case ends with a paragraph for the 40 one-byte edits. `scripts/bench.ps1` regenerates those documents before running the twelve cases.
+`scripts/gen_bench_docs.py` writes `bench-large.md`, `bench-huge.md` and five stress cases under `scripts/bench-data/`. `bench-mixed.md` has 2 MiB of sections, lists, tables and code. `bench-table.md` has one five-column table with 2,000 body rows. `bench-code.md` has one Rust function with 2,000 assignments. `bench-medium.md` stays just under the former 400,000-byte parse cutoff. `bench-long-line.md` contains one 256 KiB line. The harness waits for the initial parse, then appends 40 one-byte edits, waiting for each parse before sending the next edit.
 
 Use separate `-OutDir` paths to compare builds on the same machine. The default directory, `scripts/bench-results/`, contains the checked-in reports shown in Section 2.4. The script checks the exit code, frame count, document size, block count and edit samples before replacing each report. Omit `-SkipBuild` to build first.
 

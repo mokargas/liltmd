@@ -15,14 +15,14 @@
         cargo build --release -p liltmd-app
 
     Outputs are written to dist\:
-      * liltmd-0.3.0-windows-x64.zip        portable: exe + docs (always)
-      * liltmd-0.3.0-windows-x64-setup.exe  Inno Setup installer (when ISCC.exe
+      * liltmd-0.4.0-windows-x64.zip        portable: exe + docs (always)
+      * liltmd-0.4.0-windows-x64-setup.exe  Inno Setup installer (when ISCC.exe
                                            is found, or installed with
                                            -InstallInno)
 
 .PARAMETER Version
     Application version used for output file names and the installer's
-    version resource. Defaults to 0.3.0.
+    version resource. Defaults to 0.4.0.
 
 .PARAMETER ForceZip
     Skip Inno Setup even if ISCC.exe is installed and build only the portable
@@ -40,7 +40,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.4.0",
     [switch]$ForceZip,
     [switch]$InstallInno
 )
@@ -114,14 +114,23 @@ function New-PortableZip {
         Copy-Item -LiteralPath $icon -Destination (Join-Path $stageDir "liltmd.ico") -Force
     }
 
-    foreach ($doc in @("README.md", "LICENSE")) {
+    foreach ($doc in @("README.md", "LICENSE", "docs\DEPENDENCIES.md")) {
         $source = Join-Path $RepoRoot $doc
-        if (Test-Path -LiteralPath $source -PathType Leaf) {
-            Copy-Item -LiteralPath $source -Destination (Join-Path $stageDir $doc) -Force
+        $destination = Join-Path $stageDir $doc
+        $parent = Split-Path -Parent $destination
+        if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
         }
-        else {
-            Write-Warning "Optional file '$doc' not found at the repository root; it will be omitted from the zip."
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+    }
+    foreach ($notice in $OflNotices) {
+        $source = Join-Path $RepoRoot $notice
+        $destination = Join-Path $stageDir $notice
+        $parent = Split-Path -Parent $destination
+        if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
         }
+        Copy-Item -LiteralPath $source -Destination $destination -Force
     }
 
     if (Test-Path -LiteralPath $zipPath) {
@@ -143,6 +152,20 @@ Set-Location -LiteralPath $repoRoot
 $exePath = Join-Path $repoRoot "target\release\liltmd.exe"
 if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
     Fail ("Release binary not found at '{0}'. Build it first with: cargo build --release -p liltmd-app" -f $exePath)
+}
+
+$OflNotices = @(
+    "assets\fonts\OFL-FiraSans.txt",
+    "assets\fonts\OFL-Geist.txt",
+    "assets\fonts\OFL-IBMPlexMono.txt",
+    "assets\fonts\OFL-SourceSans3.txt",
+    "assets\fonts\OFL-Spectral.txt"
+)
+foreach ($required in @("docs\DEPENDENCIES.md", "LICENSE", "README.md") + $OflNotices) {
+    $path = Join-Path $repoRoot $required
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        Fail "Required package file '$required' is missing."
+    }
 }
 
 $distDir = Join-Path $repoRoot "dist"

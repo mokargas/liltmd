@@ -61,10 +61,10 @@ Two real engine bugs were found by these tests and fixed (link reference definit
 
 - `app`: pane focus cues and Focus mode, read-only Preview (copy/drag, history, shortcuts, toolbar, task glyphs), pending-parse Source styles/wrapping and current-text search, regex replace, Source select-all and theme atlas refresh, sidebar layering, and screenshot demo/session isolation.
 - `app::editor_interactions`: block-handle keyboard focus and moves, move menu, drag drop before and after scrolling with Undo, cancellation; Source caret-row tint in small and windowed documents with line numbers on and off, plus drag selection, Shift+Left and copied text in both sizes.
-- `app_ui::automation`: scripted Tab events move focus between search chips before capture; benchmark report waits for the last parse.
+- `app_ui::automation`: scripted Tab events move focus between search chips before capture; benchmarks wait for the initial parse before editing and the last parse before reporting.
 - `app_ui::modals`: multi-frame preset entry, blank/duplicate validation and replacement confirmation, deferred drafts, discard/restore, and retry after a real write failure during close or quit.
 - `settings_ui`, `widgets`, `theme` and `themes`: dialog geometry at 680 × 460 and 130% max scale/density, responsive margins, about-row stacking, button/dialog theme tokens, switch accessibility metadata and stacking, dark input border/field contrast, built-in palette distinctness, primary-button AA contrast, control-label contrast, selection contrast, family lookup/fallback, custom theme files and `spec_from_palette`.
-- `config`: round trip through disk, recent-file de-duplication and cap, corrupt config fallback, and legacy migration keeping recovery and preferences together.
+- `config`: disk round trips for legacy and current profiles, recent-file de-duplication and cap, and fallback for malformed JSON. Invalid font and cached release tests check that unrelated preferences, including the update opt-out, survive.
 - `sync`: report queueing/following/echo suppression, disabled sync, tall blocks and proportional block mapping, exact byte anchors, and navigation landing/source-byte behavior.
 - `commands`: demo documents are valid Markdown with the expected constructs (front matter, outline, tables, math blocks), and image path relativization.
 - `views::visual`: slash removal across multibyte text, empty-document slash actions, conversions reopening the editor, snippets, undo and stale block indices, filtering; code/math edit state, byte-exact selection replacement, Enter/list rebinding, click mapping, preview reuse while a parse is pending, transaction offset mapping, and the ignored `bench_active_code_typing` timing test.
@@ -82,26 +82,41 @@ The real binary renders its real UI into a PNG and exits; no user preferences ar
 ```powershell
 # from the repo root, debug or release build
 target\debug\liltmd.exe --screenshot out.png --theme light --demo default --preset default
+target\debug\liltmd.exe --screenshot geist-visual.png --theme light --demo geist --preset default
+target\debug\liltmd.exe --screenshot geist-preview.png --theme dark --demo geist --preset split
 target\debug\liltmd.exe --screenshot out.png --theme dark  --demo math --preset wysiwyg
+target\debug\liltmd.exe --screenshot updates.png --theme dark --demo updates --width 680 --height 460 --ui-scale 1.3 --chrome-density 2
 target\debug\liltmd.exe --screenshot out.png --theme light --demo table_edit --preset default
 target\debug\liltmd.exe --screenshot out.png --theme light --demo slash --preset default
 target\debug\liltmd.exe --screenshot out.png --theme light --demo select --preset default
 target\debug\liltmd.exe --screenshot out.png --theme light --demo typing --preset wysiwyg --type "Native **Markdown** editing. "
 ```
 
+The `updates` demo uses a simulated newer release. Check the status bar and the dialog actions in both themes. Automation skips GitHub checks and does not save the simulated release.
+
 Demos: `default` (full feature document), `table` (two tables), `table_edit` (opens a cell with the contextual toolbar), `math` (formulas), `slash` (opens the slash menu), `select` (selects a paragraph in the inline editor to show the floating toolbar), `typing` (opens the first paragraph with its text selected and injects real text input through the input queue, replacing the selection; the example text includes `**Markdown**` so the editor and preview visibly render bold), `newdoc` (creates a brand-new document after loading the demo; pair with `--type` to type injected text straight into it, the regression check that a new document accepts keystrokes without a click), `mono` (document typeface set to IBM Plex Mono), `search` (fills find/replace), `settings`, `shortcuts`, `about`, `quit` (opens the save-before-quitting modal), `focus` (distraction-free mode), `empty`, `long` (generated 60-section document), `welcome` (no document). Presets are case-insensitive. Additional flags: `--theme-family <liltmd|solarized|gruvbox|nord|catppuccin|tokyo-night|github|custom:<name>>`, `--ui-scale <0.8-1.3>`, `--chrome-density <0|1|2>`, `--open <path>`, `--width <px>`, `--height <px>`, `--keep-open`.
 
-The [30 reference images](screenshots/) include Welcome, About, Settings, Visual, WYSIWYG math, and typing in both modes. The other captures cover Split, Source, Focus, tables, the slash menu, selection, Find, shortcuts, quit confirmation, new document input, mono text, 125% scale, Roomy density, and four alternate theme sets.
+To refresh the four [README](../README.md) images, run the release binary from the repository root. Check that the Appearance capture shows Geist selected and that Split still shows distinct source and document fonts.
+
+```powershell
+target\release\liltmd.exe --screenshot docs/screenshots/light-split.png --theme light --demo default --preset split --width 1200 --height 800
+target\release\liltmd.exe --screenshot docs/screenshots/dark-visual.png --theme dark --demo math --preset default --width 1200 --height 800
+target\release\liltmd.exe --screenshot docs/screenshots/light-settings.png --theme light --demo settings --width 1200 --height 800
+target\release\liltmd.exe --screenshot docs/screenshots/theme-gruvbox-dark.png --theme dark --theme-family gruvbox --demo table_edit --preset default --width 1200 --height 800
+```
+
+The [reference images](screenshots/) also cover Welcome, About, typing, Focus, the slash menu, selection, Find, shortcuts, quit confirmation, new document input, mono text, 125% scale, Roomy density, and alternate themes.
 
 Choose a layout with `--preset default`, `source`, `split`, `wysiwyg`, `writing`, or `reading`. At the default window size and scale, use these commands to check focus and pointer input:
 
 ```powershell
 target\debug\liltmd.exe --screenshot menu.png --theme light --demo welcome --click '24,21'
-target\debug\liltmd.exe --screenshot keyboard.png --theme dark --demo welcome --keys 'Tab,Tab'
+target\debug\liltmd.exe --screenshot keyboard.png --theme dark --demo settings --keys 'Tab,Ctrl+N,Tab'
+target\debug\liltmd.exe --screenshot tabs.png --theme dark --demo default --width 680 --height 460 --ui-scale 1.3 --chrome-density 2 --keys 'Ctrl+N,Ctrl+N,Ctrl+N,Ctrl+N,Ctrl+N' --frames 80
 target\debug\liltmd.exe --screenshot preview.png --theme dark --demo default --preset wysiwyg --click '1020,380'
 ```
 
-Check that the three-line **Menu** button opens its menu, two Tabs focus **+**, and clicking Preview shows **Preview active** and **Select text to copy**.
+Check that **File** opens its menu. In Settings, Tab should stay inside the dialog and Ctrl+N should not open a document. In the tabs capture, the last tab and **+** should be visible below the menus. Clicking Preview should show **Preview active** and **Select text to copy**.
 
 `--click` accepts semicolon-separated `x,y` pairs. Set `--click-frame <n>` to schedule the first click (default frame 30). Clicks run before `--keys` and `--type`.
 
@@ -122,7 +137,9 @@ These items are not fully covered by automation and should be checked by hand be
 - [ ] **Native dialogs:** Open, Save, Save As and the unsaved-close prompt use the OS dialogs; paths with spaces and non-ASCII names.
 - [ ] **Drag and drop:** dropping one or several `.md` files from Explorer/Finder opens them in tabs; dropping a folder is ignored safely.
 - [ ] **Docking gestures:** drag a pane tab onto another pane to tab it, onto an edge to split, and out of the window to detach; drag a floating pane back; resize separators; close panes and re-open from the View menu; restart the app and confirm the layout persisted.
-- [ ] **Settings window:** the X inside the window and the window's own close affordance both dismiss it; changing theme mode, theme set, interface scale, interface density, typeface and sizes updates the UI live and persists after restart; Reload theme files / Save current as theme file / Open themes folder work with a custom JSON file dropped into the themes directory; an invalid theme file shows an error line.
+- [ ] **Settings navigation:** Open Settings from the editor. Try all six categories at 680 × 460 with 130% scale and Roomy density. Tab and Shift+Tab should bring each focused control into view. Close with **X** or Escape. After a keyboard close, type in the editor without clicking.
+- [ ] **Settings changes:** Check that theme, scale, density, typeface, and size changes apply immediately and persist after restart. Cancel a typography or workspace reset and verify that nothing changes.
+- [ ] **Theme files:** Open the themes folder, add a custom JSON file, reload the theme files, and save the current theme. Confirm that an invalid file shows an error.
 - [ ] **New document focus:** `Ctrl+N` from every preset (Default, Source, Split, WYSIWYG, Writing, Reading) followed by typing inserts text immediately without clicking.
 - [ ] **Pane tab context menu:** egui_dock's actions (close, etc.) work and don't break the layout; save a custom preset, switch between presets, rename/delete a custom preset, reset to defaults.
 - [ ] **Keyboard navigation:** Tab through menus, dialogs, toolbar, settings; Space/Enter activate; Esc closes popups and focus mode; shortcuts are not triggered while a modal is open.

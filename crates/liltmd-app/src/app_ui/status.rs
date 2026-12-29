@@ -1,6 +1,13 @@
 use super::*;
 
 impl LiltMdApp {
+    pub(super) fn update_notice(&self) -> Option<&crate::updates::Release> {
+        self.cfg
+            .updates
+            .notification()
+            .filter(|release| self.deferred_update.as_ref() != Some(&release.version))
+    }
+
     pub fn show_status_bar(&mut self, ui: &mut Ui) {
         let p = self.theme.palette;
         let rect = ui.max_rect();
@@ -12,6 +19,28 @@ impl LiltMdApp {
             ],
             Stroke::new(1.0, p.border_subtle),
         );
+        let u = self.theme.unit();
+        let mut details = rect;
+        if let Some(release) = self.update_notice() {
+            let mut right = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            right.add_space(12.0 * u);
+            let link = right
+                .link(
+                    RichText::new("Update available")
+                        .font(FontId::new(fonts::fs(11.0), fonts::ui_medium()))
+                        .color(p.accent),
+                )
+                .on_hover_text(format!("See what’s new in LiltMD {}", release.version));
+            details.max.x = (link.rect.left() - 8.0 * u).max(rect.left());
+            if link.clicked() {
+                self.update_open = true;
+            }
+        }
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(details));
         let Some(doc) = self.docs.get(self.active) else {
             ui.horizontal_centered(|ui| {
                 ui.add_space(12.0);
@@ -46,7 +75,6 @@ impl LiltMdApp {
         let pending =
             doc.parse_pending && doc.parse_started.elapsed() >= Duration::from_millis(250);
 
-        let u = self.theme.unit();
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0 * u;
             ui.add_space(12.0 * u);
@@ -68,12 +96,15 @@ impl LiltMdApp {
                     .color(p.text_secondary),
             );
             ui.label(RichText::new("·").color(p.text_tertiary));
-            ui.label(
-                RichText::new(&path_label)
-                    .font(FontId::new(fonts::fs(11.0), fonts::ui()))
-                    .color(p.text_tertiary),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&path_label)
+                        .font(FontId::new(fonts::fs(11.0), fonts::ui()))
+                        .color(p.text_tertiary),
+                )
+                .truncate(),
             );
-            if pending {
+            if pending && ui.available_width() > 70.0 * u {
                 ui.label(
                     RichText::new("·  Parsing…")
                         .font(FontId::new(fonts::fs(11.0), fonts::ui()))
@@ -108,14 +139,20 @@ impl LiltMdApp {
                 .unwrap_or(0.0);
             let (show_heading, compact) = status_bar_fit(avail, heading_w, stats_w, eol_w, u);
             let stats_text = if compact { stats_compact } else { stats_full };
+            let min_stats = measure(&stats_text, &stats_font) + 12.0;
+            if avail < min_stats {
+                return;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                ui.label(
-                    RichText::new(eol_text)
-                        .font(mono_font)
-                        .color(p.text_tertiary),
-                );
-                ui.label(RichText::new("·").color(p.text_tertiary));
+                if avail >= min_stats + eol_w + 24.0 * u {
+                    ui.label(
+                        RichText::new(eol_text)
+                            .font(mono_font)
+                            .color(p.text_tertiary),
+                    );
+                    ui.label(RichText::new("·").color(p.text_tertiary));
+                }
                 ui.label(
                     RichText::new(stats_text)
                         .font(stats_font)
@@ -160,6 +197,37 @@ fn status_bar_fit(avail: f32, heading_w: f32, stats_w: f32, eol_w: f32, u: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_notification_fits_alongside_save_state() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::screenshot_app(&ctx, dir.path());
+        crate::commands::setup_demo(&mut app, "updates", &ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(680.0);
+            ui.set_height(app.theme.status_height());
+            app.show_status_bar(ui);
+        });
+        output.textures_delta.clear();
+        let bounds = |label: &str| {
+            crate::app::painted_text(&output)
+                .find(|t| t.galley.text() == label)
+                .unwrap_or_else(|| panic!("missing {label}"))
+                .visual_bounding_rect()
+        };
+        let notice = bounds("Update available");
+        assert!(notice.left() > bounds("Untitled").right());
+        for text in crate::app::painted_text(&output) {
+            if text.galley.text() != "Update available" {
+                assert!(
+                    text.visual_bounding_rect().right() < notice.left(),
+                    "overlap: {}",
+                    text.galley.text()
+                );
+            }
+        }
+    }
 
     #[test]
     fn status_bar_drops_heading_then_compacts_stats() {

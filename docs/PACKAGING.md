@@ -27,7 +27,7 @@ python -B -c "from scripts.make_icon import verify_outputs; print(*verify_output
 ### 2.1 Installer behaviour (`packaging/windows/liltmd.iss`)
 
 - Per-machine install by default (`DefaultDirName={autopf}\LiltMD`, `PrivilegesRequired=admin`) for administrators, with `PrivilegesRequiredOverridesAllowed=dialog commandline`: the wizard or `/CURRENTUSER` allows a per-user install into `%LOCALAPPDATA%\Programs\LiltMD` without elevation.
-- Installs `liltmd.exe`, `liltmd.ico`, `LICENSE` and `README.md`. Start Menu shortcut (+ "Uninstall LiltMD"), optional Desktop icon (unchecked by default), optional launch after install.
+- Installs `liltmd.exe`, `liltmd.ico`, `LICENSE`, `README.md`, `docs/DEPENDENCIES.md` and the five `assets/fonts/OFL-*.txt` notices. Start Menu shortcut (+ "Uninstall LiltMD"), optional Desktop icon (unchecked by default), optional launch after install.
 - `CloseApplications=yes` so an upgrade can replace a running binary; the app itself also protects unsaved documents on close.
 - Version resource, icon and `OutputBaseFilename` use `/DLiltMDVersion=<ver>` from the build script.
 
@@ -54,7 +54,7 @@ pwsh packaging/windows/build-installer.ps1 -InstallInno # try winget/choco to in
 ```
 
 - Finds `ISCC.exe` on `PATH`, in `Program Files (x86)\Inno Setup 6`, `Program Files`, or `%LOCALAPPDATA%\Programs`.
-- Always builds the portable zip (exe, ico, README, LICENSE), then the installer if Inno Setup is available; missing Inno Setup is a warning, not a failure, so a CI job without it still produces a download.
+- The script builds the portable zip first. It includes the executable, icon, README, LICENSE, `docs/DEPENDENCIES.md` and all five `assets/fonts/OFL-*.txt` notices. Without Inno Setup, local builds stop after the zip with a warning. CI requires both packages.
 - Inno Setup 6 was installed on the build machine with Chocolatey (`choco install innosetup`) and the installer compiled successfully (`Successful compile`, output ~8.8 MB).
 
 ### 2.3 Windows installer checks
@@ -77,7 +77,7 @@ Not automated here: Explorer actually painting the file icon / showing the "Open
 
 `bash packaging/macos/bundle.sh [--rebuild] [--no-dmg]`
 
-- Builds `dist/LiltMD.app` with `Contents/MacOS/liltmd`, `Contents/Info.plist`, `Resources/liltmd.icns`, `LICENSE`, `README.md`, `PkgInfo`.
+- Builds `dist/LiltMD.app` with `Contents/MacOS/liltmd`, `Contents/Info.plist`, `Resources/liltmd.icns`, `LICENSE`, `README.md`, `docs/DEPENDENCIES.md`, the five `assets/fonts/OFL-*.txt` notices and `PkgInfo`, failing if a required notice is missing. When `PlistBuddy` is unavailable, the version fallback replaces any `X.Y.Z` value in `Info.plist`.
 - `Info.plist`: bundle id `dev.liltmd.LiltMD`, version synced to `LILTMD_VERSION`, minimum macOS 11, high-resolution capable, `CFBundleDocumentTypes` for role Editor handling `net.daringfireball.markdown` (extensions `md`, `markdown`, `mdown`, `mkd`; MIME `text/markdown`, `text/x-markdown`; `LSHandlerRank=Default`), and an imported UTI declaration for `net.daringfireball.markdown` conforming to `public.plain-text`. The earlier draft also listed `public.plain-text` in `LSItemContentTypes`, which would have offered LiltMD for every plain-text file; it was removed.
 - Signs with `CODESIGN_IDENTITY` (default `-` for ad-hoc) using `codesign --force --deep --options runtime --sign <id>` when `codesign` exists; if that fails it retries ad-hoc without hardened runtime, and continues unsigned if signing still fails. For public distribution, set a Developer ID, sign, then notarize the DMG (`xcrun notarytool submit … --wait` and `xcrun stapler staple`).
 - Produces `dist/liltmd-<ver>-macos-<arch>.zip` (`ditto --keepParent`, or `zip`) and `dist/liltmd-<ver>-macos-<arch>.dmg` (`hdiutil create -format UDZO` with a drag-to-Applications layout: `LiltMD.app` plus an `Applications` symlink). `--no-dmg` or a missing `hdiutil` skips the DMG with a message.
@@ -88,7 +88,7 @@ Verified here: `bash -n` syntax check and a run in Git Bash against the release 
 
 `bash packaging/linux/package.sh [--no-deb] [--no-appimage]`
 
-- **Tarball**: `dist/linux/liltmd-<ver>-linux-<arch>/` followed by `dist/liltmd-<ver>-linux-<arch>.tar.gz` with `bin/liltmd`, `share/applications/liltmd.desktop`, `share/metainfo/dev.liltmd.LiltMD.metainfo.xml`, `share/icons/hicolor/{16,24,32,48,64,128,256,512}x…/apps/liltmd.png`, and docs.
+- **Tarball**: `dist/linux/liltmd-<ver>-linux-<arch>/` followed by `dist/liltmd-<ver>-linux-<arch>.tar.gz` with `bin/liltmd`, `share/applications/liltmd.desktop`, `share/metainfo/dev.liltmd.LiltMD.metainfo.xml`, `share/icons/hicolor/{16,24,32,48,64,128,256,512}x…/apps/liltmd.png`, and docs. The shared tree places `README.md` and `LICENSE` in `share/doc/liltmd/`, with `docs/DEPENDENCIES.md` and the five `assets/fonts/OFL-*.txt` notices beneath the same directory, so the tarball, `.deb` and AppImage all include them; packaging fails if a required notice is missing.
 - **`.deb`** (when `dpkg-deb` is available; it is present on Ubuntu CI images): `dist/liltmd_<ver>_<amd64|arm64>.deb` built with `dpkg-deb --root-owner-group`. Installs `/usr/bin/liltmd`, the desktop entry, metainfo, all icon sizes and docs; `DEBIAN/control` declares `Section: editors`, dependencies on `libc6 (>= 2.31)`, `libgcc-s1`, `libfontconfig1`, `libgtk-3-0`, `libwayland-client0`, `libxcb1`, `libxkbcommon0` and `Recommends: xdg-utils`; `postinst`/`postrm` refresh the desktop database and icon cache.
 - **AppImage** (only when `appimagetool` is already on `PATH`; never downloaded): `AppDir` with `AppRun`, top-level `liltmd.desktop`/`liltmd.png`, the shared tree and metainfo, packaged as `dist/liltmd-<ver>-linux-<arch>.AppImage`.
 - `liltmd.desktop`: `Exec=liltmd %F`, `TryExec=liltmd`, `MimeType=text/markdown;text/x-markdown;`, `StartupWMClass=dev.liltmd.LiltMD` (matches the viewport `app_id` set in `main.rs`), text-editor categories/keywords.
@@ -104,7 +104,9 @@ Verified here: `bash -n`, a run in Git Bash producing the tarball and staging tr
 - `macos-latest`: runs `packaging/macos/bundle.sh`, uploads the app zip and DMG → `liltmd-macos`.
 - `ubuntu-22.04`: installs the eframe/wgpu build dependencies, runs `packaging/linux/package.sh`, uploads the tarball, `.deb` and any AppImage from `dist/` → `liltmd-linux`.
 
-The `licenses` job generates a transitive licence table from `cargo metadata --locked` and uploads it as an artifact.
+Before upload, CI checks the Windows zip and installed files, the macOS zip and mounted disk image, and the Linux tarball and extracted Debian package. `scripts/verify_package.py` checks the executable and compares each notice with the checkout. CI checks the installer, bundle, AppStream and Debian versions against Cargo.
+
+The `licenses` job rejects missing or unreviewed licence expressions and uploads `third-party-licenses.md`.
 
 ## 6. Reproducing a release locally
 
@@ -115,7 +117,7 @@ pwsh packaging/windows/build-installer.ps1 -InstallInno
 
 # macOS
 cargo build --release --locked -p liltmd-app
-LILTMD_VERSION=0.3.0 bash packaging/macos/bundle.sh
+LILTMD_VERSION=0.4.0 bash packaging/macos/bundle.sh
 # optional: CODESIGN_IDENTITY="Developer ID Application: …" for a real signature
 
 # Linux
@@ -128,8 +130,8 @@ CI passes the Cargo version to Windows with `-Version` and to macOS and Linux wi
 ## 7. Publish a GitHub release
 
 1. Set `workspace.package.version` in `Cargo.toml` and run `cargo check --workspace` to refresh `Cargo.lock`. Update the Linux AppStream release entry.
-2. Move the notes from `[Unreleased]` into a new section in [CHANGELOG.md](../CHANGELOG.md), for example `## [0.2.1] - 2027-01-05`. Use `###` for subsections.
+2. Add the release notes directly under a dated version heading in [CHANGELOG.md](../CHANGELOG.md), for example `## [0.2.1] - 2027-01-05`. Use `###` for subsections. Keep draft notes out of the repository.
 3. Preview the release with `python scripts/release_notes.py 0.2.1`. Commit the changes, push `main`, and check that CI passes.
 4. Tag the tested commit with `git tag -a v0.2.1 -m "LiltMD v0.2.1"` and run `git push origin v0.2.1`. Replace `0.2.1` with the actual version throughout.
 
-Only a matching `vX.Y.Z` tag publishes a release. CI checks the notes, runs tests, and builds all three platforms. It publishes the six required downloads and `SHA256SUMS` after the uploads finish. Rerunning the job can resume an interrupted draft but leaves a published release unchanged.
+Only a matching `vX.Y.Z` tag publishes a release. CI checks the notes, runs tests, and builds all three platforms. It publishes the six required packages, `third-party-licenses.md` and `SHA256SUMS`. Rerunning the job can resume an interrupted draft but leaves a published release unchanged.

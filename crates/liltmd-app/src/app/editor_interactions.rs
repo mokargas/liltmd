@@ -50,12 +50,17 @@ fn block_handle_click_keeps_move_menu_open() {
     app.active_view = Some(Pane::Visual);
     app.docs.push(OpenDoc::new_untitled("one\n\ntwo\n"));
     let out = frame(&ctx, &mut app, vec![]);
-    let start = painted_text(&out)
+    let paragraph = painted_text(&out)
         .find(|t| t.galley.text() == "one")
         .unwrap()
         .visual_bounding_rect()
-        .left_center()
-        - vec2(19., 0.);
+        .center();
+    let hovered = frame(&ctx, &mut app, vec![Event::PointerMoved(paragraph)]);
+    let start = painted_text(&hovered)
+        .find(|t| t.galley.text() == egui_phosphor::regular::DOTS_SIX_VERTICAL)
+        .expect("hovering the paragraph reveals its handle")
+        .visual_bounding_rect()
+        .center();
     frame(
         &ctx,
         &mut app,
@@ -63,7 +68,13 @@ fn block_handle_click_keeps_move_menu_open() {
     );
     frame(&ctx, &mut app, vec![button(start, false)]);
     let menu = frame(&ctx, &mut app, vec![]);
-    assert!(painted_text(&menu).any(|t| t.galley.text() == "Move down"));
+    assert!(
+        painted_text(&menu).any(|t| t.galley.text() == "Move down"),
+        "{start:?}: {:?}",
+        painted_text(&menu)
+            .map(|t| t.galley.text())
+            .collect::<Vec<_>>()
+    );
 }
 
 fn frame(ctx: &egui::Context, app: &mut LiltMdApp, events: Vec<Event>) -> FullOutput {

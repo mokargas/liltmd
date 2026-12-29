@@ -118,6 +118,16 @@ impl Default for WindowConfig {
     }
 }
 
+/// Consume the whole field before validating it so a bad value cannot disrupt its siblings.
+pub(crate) fn default_if_invalid<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// Persisted user preferences.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -126,6 +136,8 @@ pub struct Config {
     /// Theme family id: `liltmd`, `solarized`, `gruvbox`, … or `custom:<name>`.
     pub theme_family: String,
     pub typography: TypographySettings,
+    #[serde(deserialize_with = "default_if_invalid")]
+    pub ui_font: crate::fonts::UiFont,
     pub recent_files: Vec<PathBuf>,
     pub window: WindowConfig,
     /// Name of the workspace preset active at exit.
@@ -149,6 +161,7 @@ pub struct Config {
     pub sync_selection: bool,
     pub last_dir: Option<PathBuf>,
     pub show_welcome_on_start: bool,
+    pub updates: crate::updates::Preferences,
 }
 
 impl Default for Config {
@@ -157,6 +170,7 @@ impl Default for Config {
             theme: ThemeMode::System,
             theme_family: "liltmd".into(),
             typography: TypographySettings::default(),
+            ui_font: crate::fonts::UiFont::default(),
             recent_files: Vec::new(),
             window: WindowConfig::default(),
             active_preset: "Default".into(),
@@ -174,6 +188,7 @@ impl Default for Config {
             sync_selection: true,
             last_dir: None,
             show_welcome_on_start: true,
+            updates: crate::updates::Preferences::default(),
         }
     }
 }
@@ -259,8 +274,57 @@ mod tests {
         assert_eq!(cfg.theme_family, "liltmd");
         assert!(cfg.sync_selection);
         assert_eq!(cfg.recent_files, [PathBuf::from("notes.md")]);
+        assert_eq!(cfg.updates, crate::updates::Preferences::default());
+        cfg.save(&paths).unwrap();
+        assert_eq!(Config::load(&paths), cfg);
         fs::create_dir(&current).unwrap();
         assert_eq!(profile_dir(root.path()), current);
+    }
+
+    #[test]
+    fn interface_font_defaults_to_geist_unless_saved() {
+        let older: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.ui_font, Config::default().ui_font);
+        assert_eq!(older.ui_font, crate::fonts::UiFont::Geist);
+        let saved: Config = serde_json::from_str(r#"{"ui_font":"SourceSans3"}"#).unwrap();
+        assert_eq!(saved.ui_font, crate::fonts::UiFont::SourceSans3);
+    }
+
+    #[test]
+    fn invalid_ui_font_keeps_recent_files_and_update_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_dir(dir.path().into());
+        fs::write(
+            &paths.config_file,
+            r#"{"ui_font":"UnknownFont","recent_files":["notes.md"],"updates":{"automatic":false}}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&paths);
+        assert_eq!(cfg.recent_files, [PathBuf::from("notes.md")]);
+        assert!(!cfg.updates.automatic);
+        assert_eq!(cfg.ui_font, crate::fonts::UiFont::Geist);
+    }
+
+    #[test]
+    fn invalid_cached_release_keeps_update_preferences_and_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_dir(dir.path().into());
+        fs::write(
+            &paths.config_file,
+            r#"{"updates":{"automatic":false,"skipped":"0.5.0","last_checked":42,
+                "available":{"version":"broken","notes":"cached"}},
+                "ui_font":"FiraSans","active_preset":"Reading"}"#,
+        )
+        .unwrap();
+        let cfg = Config::load(&paths);
+        assert!(!cfg.updates.automatic);
+        assert_eq!(cfg.updates.skipped.as_deref(), Some("0.5.0"));
+        assert_eq!(cfg.updates.last_checked, Some(42));
+        assert!(cfg.updates.available.is_none());
+        assert_eq!(cfg.ui_font, crate::fonts::UiFont::FiraSans);
+        assert_eq!(cfg.active_preset, "Reading");
+        cfg.save(&paths).unwrap();
+        assert_eq!(Config::load(&paths), cfg);
     }
 
     #[test]
@@ -276,7 +340,13 @@ mod tests {
         let mut cfg = Config::default();
         cfg.theme = ThemeMode::Dark;
         cfg.sync_selection = false;
-        cfg.typography.doc_font_size = 19.0;
+        assert_eq!(cfg.typography.doc_font_size, 16.0);
+        cfg.typography.doc_font_size = 17.0;
+        cfg.ui_font = crate::fonts::UiFont::FiraSans;
+        cfg.updates.available = Some(crate::updates::Release {
+            version: semver::Version::new(0, 5, 0),
+            notes: "Cached release notes".into(),
+        });
         cfg.touch_recent(Path::new("/tmp/a.md"));
         cfg.touch_recent(Path::new("/tmp/b.md"));
         cfg.save(&paths).unwrap();

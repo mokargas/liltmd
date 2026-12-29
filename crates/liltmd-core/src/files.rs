@@ -1,8 +1,9 @@
 //! File loading, atomic saves, external-change detection and crash recovery.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -117,6 +118,17 @@ static SAVE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// directory, flush and sync it, then rename over the destination. A crash
 /// never leaves a half-written destination file.
 pub fn atomic_save(path: &Path, text: &str, bom: bool) -> Result<DiskStamp> {
+    atomic_save_checked(path, text, bom, None)
+}
+
+/// Check the last acknowledged disk contents immediately before replacement.
+/// This narrows, but cannot eliminate, the race with an independent writer.
+pub fn atomic_save_checked(
+    path: &Path,
+    text: &str,
+    bom: bool,
+    baseline: Option<&DiskStamp>,
+) -> Result<DiskStamp> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -134,32 +146,45 @@ pub fn atomic_save(path: &Path, text: &str, bom: bool) -> Result<DiskStamp> {
         source,
     };
 
-    let mut bytes = Vec::with_capacity(text.len() + 3);
-    if bom {
-        bytes.extend_from_slice(UTF8_BOM);
-    }
-    bytes.extend_from_slice(text.as_bytes());
-
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        Ok(())
+    let encoded;
+    let bytes = if bom {
+        encoded = [UTF8_BOM, text.as_bytes()].concat();
+        encoded.as_slice()
+    } else {
+        text.as_bytes()
+    };
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp_path).map_err(io_err)?;
+    let write_result = (|| -> Result<()> {
+        file.write_all(bytes).map_err(io_err)?;
+        #[cfg(unix)]
+        if let Ok(meta) = fs::metadata(path) {
+            file.set_permissions(meta.permissions()).map_err(io_err)?;
+        }
+        file.sync_all().map_err(io_err)?;
+        drop(file);
+        if let Some(known) = baseline {
+            match fs::read(path) {
+                Ok(current) if current != bytes => {
+                    let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
+                    let stamp = DiskStamp::from_bytes(&current, modified);
+                    if stamp.len != known.len || stamp.hash != known.hash {
+                        return Err(CoreError::SaveConflict(stamp));
+                    }
+                }
+                // Save can recreate a deleted file.
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io_err(e)),
+                _ => {}
+            }
+        }
+        fs::rename(&tmp_path, path).map_err(io_err)
     })();
     if let Err(e) = write_result {
         let _ = fs::remove_file(&tmp_path);
-        return Err(io_err(e));
-    }
-
-    // Preserve permissions of an existing destination where possible.
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = fs::set_permissions(&tmp_path, meta.permissions());
-    }
-
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(io_err(e));
+        return Err(e);
     }
 
     // Best-effort directory sync so the rename itself is durable.
@@ -172,7 +197,7 @@ pub fn atomic_save(path: &Path, text: &str, bom: bool) -> Result<DiskStamp> {
     Ok(DiskStamp {
         len: bytes.len() as u64,
         mtime_ms: mtime,
-        hash: fnv1a64(&bytes),
+        hash: fnv1a64(bytes),
     })
 }
 
@@ -187,6 +212,8 @@ pub struct RecoverySnapshot {
     pub path: Option<PathBuf>,
     pub title: String,
     pub text: String,
+    #[serde(default)]
+    pub bom: bool,
     pub saved_at_ms: u64,
     /// Disk baseline when the snapshot was taken.
     pub disk_hash: Option<u64>,
@@ -200,11 +227,56 @@ pub struct RecoverySnapshot {
 #[derive(Debug, Clone)]
 pub struct RecoveryStore {
     dir: PathBuf,
+    // Shared by clones so startup pruning cannot interleave with snapshot
+    // writes and removals from this session.
+    lock: Arc<Mutex<()>>,
+}
+
+struct SnapshotFile {
+    snapshot: RecoverySnapshot,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn validate_key(key: &str) -> Result<()> {
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(CoreError::Recovery("invalid snapshot key".into()));
+    }
+    Ok(())
+}
+
+fn read_snapshot_file(path: &Path) -> Option<SnapshotFile> {
+    let key = path.file_stem()?.to_str()?;
+    validate_key(key).ok()?;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let snapshot: RecoverySnapshot = serde_json::from_reader(BufReader::new(file)).ok()?;
+    if snapshot.key != key {
+        return None;
+    }
+    Some(SnapshotFile {
+        snapshot,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
 }
 
 impl RecoveryStore {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn lock_files(&self) -> MutexGuard<'_, ()> {
+        self.lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Default recovery directory (`<data dir>/liltmd/recovery`, overridable
@@ -231,24 +303,28 @@ impl RecoveryStore {
 
     /// Persist a snapshot atomically.
     pub fn write_snapshot(&self, snap: &RecoverySnapshot) -> Result<()> {
+        validate_key(&snap.key)?;
+        let _guard = self.lock_files();
         fs::create_dir_all(&self.dir).map_err(|e| {
             CoreError::Recovery(format!(
                 "cannot create recovery directory {}: {e}",
                 self.dir.display()
             ))
         })?;
-        let json = serde_json::to_vec(snap)?;
+        let json = serde_json::to_string(snap)?;
         let path = self.snapshot_path(&snap.key);
-        let tmp = self.dir.join(format!(".{}.tmp", snap.key));
-        fs::write(&tmp, &json)
-            .map_err(|e| CoreError::Recovery(format!("cannot write recovery snapshot: {e}")))?;
-        fs::rename(&tmp, &path)
-            .map_err(|e| CoreError::Recovery(format!("cannot commit recovery snapshot: {e}")))?;
+        atomic_save(&path, &json, false)?;
         Ok(())
     }
 
     /// Remove a snapshot (after a clean save or explicit discard).
     pub fn remove_snapshot(&self, key: &str) -> Result<()> {
+        validate_key(key)?;
+        let _guard = self.lock_files();
+        self.remove_snapshot_locked(key)
+    }
+
+    fn remove_snapshot_locked(&self, key: &str) -> Result<()> {
         let path = self.snapshot_path(key);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -268,9 +344,8 @@ impl RecoveryStore {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(bytes) = fs::read(&path) else { continue };
-            if let Ok(snap) = serde_json::from_slice::<RecoverySnapshot>(&bytes) {
-                out.push(snap);
+            if let Some(file) = read_snapshot_file(&path) {
+                out.push(file.snapshot);
             }
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.saved_at_ms));
@@ -279,12 +354,69 @@ impl RecoveryStore {
 
     /// Remove snapshots that are clean or older than `max_age_ms`.
     pub fn prune(&self, now: u64, max_age_ms: u64) {
-        for snap in self.list_snapshots() {
-            let expired = now.saturating_sub(snap.saved_at_ms) > max_age_ms;
-            if !snap.dirty || expired {
-                let _ = self.remove_snapshot(&snap.key);
+        let _ = self.scan_inner(now, max_age_ms, false, None);
+    }
+
+    /// Single-pass startup scan: prune clean or expired snapshots and return
+    /// the snapshots that still need recovery, newest first. Snapshots saved
+    /// after `now` belong to the new session and are left untouched.
+    pub fn scan_and_prune(&self, now: u64, max_age_ms: u64) -> Vec<RecoverySnapshot> {
+        self.scan_inner(now, max_age_ms, true, Some(now))
+    }
+
+    fn scan_inner(
+        &self,
+        now: u64,
+        max_age_ms: u64,
+        collect: bool,
+        protect_after_ms: Option<u64>,
+    ) -> Vec<RecoverySnapshot> {
+        let mut out = Vec::new();
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return out;
+        };
+        // Collect paths first so removing files while iterating is safe on
+        // every platform. Only paths are retained, never snapshot text.
+        let paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+            .collect();
+        for path in paths {
+            let Some(snap) = (|| {
+                let _guard = self.lock_files();
+                let file = read_snapshot_file(&path)?;
+                if protect_after_ms.is_some_and(|cutoff| file.snapshot.saved_at_ms > cutoff) {
+                    return None;
+                }
+                let expired = now.saturating_sub(file.snapshot.saved_at_ms) > max_age_ms;
+                if !file.snapshot.dirty || expired {
+                    // Only delete the exact file that was scanned. If another
+                    // session replaced it under the same key, keep the new one.
+                    let target = self.snapshot_path(&file.snapshot.key);
+                    let unchanged = fs::metadata(&target).is_ok_and(|meta| {
+                        meta.len() == file.len && meta.modified().ok() == file.modified
+                    });
+                    if unchanged
+                        && read_snapshot_file(&target)
+                            .is_some_and(|current| current.snapshot == file.snapshot)
+                    {
+                        let _ = self.remove_snapshot_locked(&file.snapshot.key);
+                    }
+                    return None;
+                }
+                Some(file.snapshot)
+            })() else {
+                continue;
+            };
+            if collect && needs_recovery(&snap) {
+                out.push(snap);
             }
         }
+        if collect {
+            out.sort_by_key(|s| std::cmp::Reverse(s.saved_at_ms));
+        }
+        out
     }
 }
 
@@ -338,6 +470,7 @@ pub fn make_snapshot(
         path,
         title,
         text,
+        bom: false,
         saved_at_ms: now_ms(),
         disk_hash: disk.map(|d| d.hash),
         disk_len: disk.map(|d| d.len),
@@ -393,6 +526,83 @@ mod tests {
         store.write_snapshot(&clean).unwrap();
         store.prune(now_ms(), 1_000);
         assert!(store.list_snapshots().is_empty());
+    }
+
+    #[test]
+    fn scan_and_prune_keeps_only_needed_and_protects_newer_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().join("recovery"));
+        let cutoff = now_ms();
+
+        let mut needed = make_snapshot(
+            "needed".into(),
+            None,
+            "Needed".into(),
+            "important draft".into(),
+            None,
+            true,
+        );
+        needed.saved_at_ms = cutoff;
+        store.write_snapshot(&needed).unwrap();
+
+        let mut expired = needed.clone();
+        expired.key = "expired".into();
+        expired.saved_at_ms = cutoff.saturating_sub(5_000);
+        store.write_snapshot(&expired).unwrap();
+
+        let mut clean = needed.clone();
+        clean.key = "clean".into();
+        clean.dirty = false;
+        store.write_snapshot(&clean).unwrap();
+
+        let mut newer = needed.clone();
+        newer.key = "newer".into();
+        newer.text = "new session draft".into();
+        newer.saved_at_ms = cutoff + 1;
+        store.write_snapshot(&newer).unwrap();
+
+        fs::write(store.dir().join("junk.json"), b"{not json").unwrap();
+
+        let prompts = store.scan_and_prune(cutoff, 1_000);
+        assert_eq!(prompts, vec![needed]);
+        assert!(!store.dir().join("expired.json").exists());
+        assert!(!store.dir().join("clean.json").exists());
+        assert_eq!(
+            store.list_snapshots(),
+            vec![newer, prompts[0].clone()],
+            "newer session snapshots stay untouched"
+        );
+    }
+
+    #[test]
+    fn recovery_rejects_mismatched_or_nonlocal_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().join("recovery"));
+        fs::create_dir(store.dir()).unwrap();
+        let snap = make_snapshot(
+            "other".into(),
+            None,
+            "Note".into(),
+            "draft".into(),
+            None,
+            true,
+        );
+        fs::write(
+            store.dir().join("copy.json"),
+            serde_json::to_vec(&snap).unwrap(),
+        )
+        .unwrap();
+        assert!(store.list_snapshots().is_empty());
+        assert!(store.scan_and_prune(now_ms(), 1000).is_empty());
+        let outside = dir.path().join("note.json");
+        fs::write(&outside, "unrelated").unwrap();
+        let invalid = RecoverySnapshot {
+            key: "../note".into(),
+            ..snap
+        };
+        assert!(store.write_snapshot(&invalid).is_err());
+        assert!(store.remove_snapshot(&invalid.key).is_err());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "unrelated");
     }
 
     #[test]

@@ -1,4 +1,34 @@
 use super::*;
+use egui_phosphor::regular as ic;
+
+type MenuGroup = (&'static str, fn(&mut LiltMdApp, &mut Ui));
+
+const GROUPS: [MenuGroup; 6] = [
+    ("File", LiltMdApp::file_menu),
+    ("Edit", LiltMdApp::edit_menu),
+    ("View", LiltMdApp::view_menu),
+    ("Format", LiltMdApp::format_menu),
+    ("Insert", LiltMdApp::insert_menu),
+    ("Help", LiltMdApp::help_menu),
+];
+
+const MENU_WIDTHS_ID: &str = "liltmd-app-menu-widths";
+
+#[derive(Clone, Copy, PartialEq)]
+struct MenuWidthsKey {
+    font_size_bits: u32,
+    padding_bits: u32,
+    gap_bits: u32,
+    ppp_bits: u32,
+    ui_font: Option<fonts::UiFont>,
+}
+
+#[derive(Clone, Copy)]
+struct MenuWidths {
+    key: MenuWidthsKey,
+    labels: [f32; 6],
+    more: f32,
+}
 
 impl LiltMdApp {
     pub(super) fn menu_popup_frame(&self) -> egui::Frame {
@@ -16,21 +46,82 @@ impl LiltMdApp {
             })
     }
 
-    pub fn show_app_menu(&mut self, ui: &mut Ui) {
+    pub(super) fn show_app_menu(&mut self, ui: &mut Ui, budget: f32) {
         let u = self.theme.unit();
-        let width = 280.0 * u;
-        let max_h = (ui.ctx().content_rect().height() - self.theme.tab_height() - 16.0).max(180.0);
-        ui.set_width(width);
-        ui.set_max_height(max_h);
-        egui::ScrollArea::vertical()
-            .id_salt("app-menu-scroll")
-            .max_width(width)
-            .max_height(max_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.show_app_menu_body(ui);
+        let font = FontId::new(fonts::fs(12.5), fonts::ui_medium());
+        let padding = 8.0 * u;
+        let gap = 2.0 * u;
+        let key = MenuWidthsKey {
+            font_size_bits: font.size.to_bits(),
+            padding_bits: padding.to_bits(),
+            gap_bits: gap.to_bits(),
+            ppp_bits: ui.ctx().pixels_per_point().to_bits(),
+            ui_font: fonts::installed_ui_font(ui.ctx()),
+        };
+        let cached = ui.ctx().data(|d| {
+            d.get_temp::<MenuWidths>(egui::Id::new(MENU_WIDTHS_ID))
+                .filter(|cached| cached.key == key)
+        });
+        let menu_widths = match cached {
+            Some(widths) => widths,
+            None => {
+                let measure = |label: &str| {
+                    let text = ui.painter().layout_no_wrap(
+                        label.into(),
+                        font.clone(),
+                        Color32::PLACEHOLDER,
+                    );
+                    (text.size().x + 2.0 * padding).ceil() + gap
+                };
+                let widths = MenuWidths {
+                    key,
+                    labels: GROUPS.map(|(label, _)| measure(label)),
+                    more: measure("More"),
+                };
+                if fonts::applied_ui_font(ui.ctx()) == key.ui_font {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new(MENU_WIDTHS_ID), widths));
+                }
+                widths
+            }
+        };
+        let widths = menu_widths.labels;
+        let mut width = widths.iter().sum::<f32>();
+        let mut count = GROUPS.len();
+        if width > budget {
+            width += menu_widths.more;
+            while width > budget && count > 1 {
+                count -= 1;
+                width -= widths[count];
+            }
+        }
+
+        let height = self.theme.control_height();
+        let ink = self.theme.palette.text_primary;
+        let title = |label| RichText::new(label).font(font.clone()).color(ink);
+        ui.allocate_ui(Vec2::new(width, height), |ui| {
+            ui.spacing_mut().interact_size.y = height;
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.spacing_mut().button_padding.x = padding;
+                ui.spacing_mut().item_spacing.x = gap;
+                for &(label, show) in &GROUPS[..count] {
+                    ui.menu_button(title(label), |ui| self.show_group(ui, label, show));
+                }
+                if count < GROUPS.len() {
+                    ui.menu_button(title("More"), |ui| {
+                        ui.set_width(96.0 * u);
+                        for &(label, show) in &GROUPS[count..] {
+                            ui.menu_button(title(label), |ui| self.show_group(ui, label, show));
+                        }
+                    });
+                }
             });
+        });
+    }
+
+    fn show_group(&mut self, ui: &mut Ui, label: &str, show: fn(&mut Self, &mut Ui)) {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        Self::scroll_menu(ui, label, 280.0 * self.theme.unit(), |ui| show(self, ui));
     }
 
     pub(super) fn scroll_menu<R>(
@@ -54,19 +145,9 @@ impl LiltMdApp {
             .inner
     }
 
-    fn show_app_menu_body(&mut self, ui: &mut Ui) {
-        use egui_phosphor::regular as ic;
+    fn file_menu(&mut self, ui: &mut Ui) {
         let theme = self.theme;
         let has_doc = !self.docs.is_empty();
-        let (can_undo, can_redo) = self
-            .active_doc()
-            .filter(|_| self.can_edit())
-            .map(|d| (d.doc.can_undo(), d.doc.can_redo()))
-            .unwrap_or((false, false));
-        ui.spacing_mut().item_spacing.y = 1.0;
-
-        // File
-        widgets::section_label(ui, &theme, "File");
         if widgets::menu_item(
             ui,
             &theme,
@@ -176,10 +257,16 @@ impl LiltMdApp {
             ui.close();
             self.request_quit(ui.ctx());
         }
+    }
 
-        widgets::menu_separator(ui, &theme);
+    fn edit_menu(&mut self, ui: &mut Ui) {
+        let theme = self.theme;
+        let has_doc = !self.docs.is_empty();
         if self.can_edit() {
-            widgets::section_label(ui, &theme, "Edit");
+            let (can_undo, can_redo) = self
+                .active_doc()
+                .map(|d| (d.doc.can_undo(), d.doc.can_redo()))
+                .unwrap_or((false, false));
             let undo_label = self
                 .active_doc()
                 .and_then(|d| d.doc.undo_label().map(|s| format!("Undo {s}")))
@@ -243,10 +330,10 @@ impl LiltMdApp {
             self.open_find(true);
             ui.close();
         }
+    }
 
-        // View menu
-        widgets::menu_separator(ui, &theme);
-        widgets::section_label(ui, &theme, "View");
+    fn view_menu(&mut self, ui: &mut Ui) {
+        let theme = self.theme;
         for (pane, key, label) in [
             (Pane::Source, "Alt+1", Pane::Source.title()),
             (Pane::Visual, "Alt+2", Pane::Visual.title()),
@@ -463,10 +550,11 @@ impl LiltMdApp {
             self.settings_open = true;
             ui.close();
         }
+    }
 
-        // Format menu
-        widgets::menu_separator(ui, &theme);
-        widgets::section_label(ui, &theme, "Format");
+    fn format_menu(&mut self, ui: &mut Ui) {
+        let theme = self.theme;
+        let has_doc = !self.docs.is_empty();
         if widgets::menu_item(
             ui,
             &theme,
@@ -596,10 +684,11 @@ impl LiltMdApp {
             crate::commands::insert_snippet(self, "```\n\n```\n");
             ui.close();
         }
+    }
 
-        // Insert menu
-        widgets::menu_separator(ui, &theme);
-        widgets::section_label(ui, &theme, "Insert");
+    fn insert_menu(&mut self, ui: &mut Ui) {
+        let theme = self.theme;
+        let has_doc = !self.docs.is_empty();
         if widgets::menu_item(ui, &theme, Some(ic::TABLE), "Table", None, has_doc).clicked() {
             crate::commands::insert_snippet(self, &liltmd_core::edit::table_snippet(3));
             ui.close();
@@ -645,9 +734,10 @@ impl LiltMdApp {
             crate::commands::insert_footnote(self);
             ui.close();
         }
+    }
 
-        // Help
-        widgets::menu_separator(ui, &theme);
+    fn help_menu(&mut self, ui: &mut Ui) {
+        let theme = self.theme;
         if widgets::menu_item(
             ui,
             &theme,
@@ -661,9 +751,81 @@ impl LiltMdApp {
             self.shortcuts_open = true;
             ui.close();
         }
+        if widgets::menu_item(
+            ui,
+            &theme,
+            Some(ic::ARROW_CLOCKWISE),
+            "Check for Updates…",
+            None,
+            !self.updates.checking(),
+        )
+        .clicked()
+        {
+            self.check_for_updates(ui.ctx());
+            ui.close();
+        }
         if widgets::menu_item(ui, &theme, Some(ic::INFO), "About LiltMD", None, true).clicked() {
             self.about_open = true;
             ui.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_app_menu_reuses_cached_widths_and_tracks_font_changes() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::screenshot_app(&ctx, dir.path());
+        let run = |app: &mut LiltMdApp| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(1100.0);
+                    app.show_app_menu(ui, 800.0);
+                },
+            );
+            output.textures_delta.clear();
+            crate::app::painted_text(&output)
+                .map(|t| t.galley.text().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(run(&mut app).iter().any(|l| l == "File"));
+        let id = egui::Id::new(MENU_WIDTHS_ID);
+        let cached = ctx
+            .data(|d| d.get_temp::<MenuWidths>(id))
+            .expect("menu widths cached while closed");
+        assert!(cached.labels.iter().all(|w| *w > 0.0));
+        assert!(cached.more > 0.0);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                id,
+                MenuWidths {
+                    labels: [0.0; 6],
+                    more: 0.0,
+                    ..cached
+                },
+            );
+        });
+        run(&mut app);
+        let after = ctx
+            .data(|d| d.get_temp::<MenuWidths>(id))
+            .expect("cached menu widths");
+        assert_eq!(after.labels, [0.0; 6]);
+        assert_eq!(after.more, 0.0);
+        fonts::install_with_ui_font(&ctx, fonts::UiFont::FiraSans);
+        assert!(run(&mut app).iter().any(|l| l == "File"));
+        let after = ctx
+            .data(|d| d.get_temp::<MenuWidths>(id))
+            .expect("re-measured menu widths");
+        assert_eq!(after.key.ui_font, Some(fonts::UiFont::FiraSans));
+        assert!(after.labels.iter().all(|w| *w > 0.0));
+        assert!(after.more > 0.0);
     }
 }

@@ -80,15 +80,7 @@ impl LiltMdApp {
                         .color(p.text_secondary),
                 );
                 if rect.width() > 480.0 * u {
-                    widgets::kbd(
-                        ui,
-                        &theme,
-                        if cfg!(target_os = "macos") {
-                            "⌘C"
-                        } else {
-                            "Ctrl+C"
-                        },
-                    );
+                    widgets::kbd(ui, &theme, "Ctrl+C");
                 }
             }
             if groups.file && has_doc {
@@ -572,9 +564,12 @@ impl LiltMdApp {
     ) {
         use egui_phosphor::regular as ic;
         let width = 280.0 * theme.unit();
-        let max_h =
-            (ui.ctx().content_rect().height() - theme.tab_height() - theme.toolbar_height() - 24.0)
-                .max(160.0);
+        let max_h = (ui.ctx().content_rect().height()
+            - theme.menu_height()
+            - theme.tab_height()
+            - theme.toolbar_height()
+            - 24.0)
+            .max(160.0);
         ui.set_width(width);
         ui.set_max_height(max_h);
         egui::ScrollArea::vertical()
@@ -915,6 +910,32 @@ fn choose_toolbar_fit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_copy_hint_follows_platform_shortcuts() {
+        use egui::os::OperatingSystem::{Mac, Windows};
+        for (os, expected, unexpected) in [(Windows, "Ctrl+C", "Cmd+C"), (Mac, "Cmd+C", "Ctrl+C")] {
+            let ctx = egui::Context::default();
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = crate::app::screenshot_app(&ctx, dir.path());
+            app.active_view = Some(crate::workspace::Pane::Preview);
+            ctx.set_os(os);
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(600.0);
+                ui.set_height(app.theme.toolbar_height());
+                app.show_toolbar(ui);
+            });
+            output.textures_delta.clear();
+            let labels: Vec<_> = crate::app::painted_text(&output)
+                .map(|text| text.galley.text().to_string())
+                .collect();
+            assert!(labels.iter().any(|label| label == expected), "{labels:?}");
+            assert!(
+                !labels.iter().any(|label| label == unexpected),
+                "{labels:?}"
+            );
+        }
+    }
 
     #[test]
     fn toolbar_keeps_block_and_layout_controls_visible_as_space_shrinks() {

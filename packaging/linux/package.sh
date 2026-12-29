@@ -11,13 +11,13 @@
 #   cargo build --release -p liltmd-app
 #
 # Outputs:
-#   dist/linux/liltmd-0.3.0-linux-x64/            staged tree
-#   dist/liltmd-0.3.0-linux-x64.tar.gz            relocatable tarball
-#   dist/liltmd_0.3.0_amd64.deb                   Debian/Ubuntu package (when dpkg-deb is available)
-#   dist/liltmd-0.3.0-linux-x64.AppImage          only when appimagetool is on PATH
+#   dist/linux/liltmd-0.4.0-linux-x64/            staged tree
+#   dist/liltmd-0.4.0-linux-x64.tar.gz            relocatable tarball
+#   dist/liltmd_0.4.0_amd64.deb                   Debian/Ubuntu package (when dpkg-deb is available)
+#   dist/liltmd-0.4.0-linux-x64.AppImage          only when appimagetool is on PATH
 set -euo pipefail
 
-VERSION="${LILTMD_VERSION:-0.3.0}"
+VERSION="${LILTMD_VERSION:-0.4.0}"
 APP_NAME="LiltMD"
 BIN_NAME="liltmd"
 BUNDLE_ID="dev.liltmd.LiltMD"
@@ -50,7 +50,14 @@ if [[ ! -f "${BIN_PATH}" ]]; then
   exit 1
 fi
 
-for required in "packaging/linux/liltmd.desktop" "packaging/linux/dev.liltmd.LiltMD.metainfo.xml" "assets/icons/liltmd.png"; do
+OFL_NOTICES=(
+  "assets/fonts/OFL-FiraSans.txt"
+  "assets/fonts/OFL-Geist.txt"
+  "assets/fonts/OFL-IBMPlexMono.txt"
+  "assets/fonts/OFL-SourceSans3.txt"
+  "assets/fonts/OFL-Spectral.txt"
+)
+for required in "packaging/linux/liltmd.desktop" "packaging/linux/dev.liltmd.LiltMD.metainfo.xml" "assets/icons/liltmd.png" "README.md" "LICENSE" "docs/DEPENDENCIES.md" "${OFL_NOTICES[@]}"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file '${required}' is missing." >&2
     exit 1
@@ -99,11 +106,12 @@ install_shared_tree() {
   install -m 644 "packaging/linux/liltmd.desktop" "${dest}/share/applications/liltmd.desktop"
   install -m 644 "packaging/linux/dev.liltmd.LiltMD.metainfo.xml" "${dest}/share/metainfo/${BUNDLE_ID}.metainfo.xml"
   for doc in "README.md" "LICENSE"; do
-    if [[ -f "${doc}" ]]; then
-      install -m 644 "${doc}" "${dest}/share/doc/${BIN_NAME}/${doc}"
-    else
-      echo "note: optional file '${doc}' not found; skipping."
-    fi
+    install -m 644 "${doc}" "${dest}/share/doc/${BIN_NAME}/${doc}"
+  done
+  mkdir -p "${dest}/share/doc/${BIN_NAME}/docs" "${dest}/share/doc/${BIN_NAME}/assets/fonts"
+  install -m 644 "docs/DEPENDENCIES.md" "${dest}/share/doc/${BIN_NAME}/docs/DEPENDENCIES.md"
+  for notice in "${OFL_NOTICES[@]}"; do
+    install -m 644 "${notice}" "${dest}/share/doc/${BIN_NAME}/${notice}"
   done
 }
 

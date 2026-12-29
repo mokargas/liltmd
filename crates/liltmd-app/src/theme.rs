@@ -368,7 +368,7 @@ impl Metrics {
     }
 }
 
-/// Document body typeface options. All three families ship with the app.
+/// Bundled document body typefaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DocFont {
@@ -376,6 +376,7 @@ pub enum DocFont {
     Serif,
     Sans,
     Mono,
+    Geist,
 }
 
 impl DocFont {
@@ -384,11 +385,12 @@ impl DocFont {
             DocFont::Serif => "Serif",
             DocFont::Sans => "Sans",
             DocFont::Mono => "Mono",
+            DocFont::Geist => "Geist",
         }
     }
 
-    pub fn all() -> [DocFont; 3] {
-        [DocFont::Serif, DocFont::Sans, DocFont::Mono]
+    pub fn all() -> [DocFont; 4] {
+        [DocFont::Serif, DocFont::Sans, DocFont::Mono, DocFont::Geist]
     }
 }
 
@@ -420,7 +422,7 @@ pub struct TypographySettings {
 impl Default for TypographySettings {
     fn default() -> Self {
         Self {
-            doc_font_size: 17.0,
+            doc_font_size: 16.0,
             reading_width: 760.0,
             density: 1,
             doc_font: DocFont::Serif,
@@ -454,6 +456,7 @@ impl TypographySettings {
         match self.doc_font {
             DocFont::Serif => fonts::family(fonts::DOC_SERIF),
             DocFont::Sans => fonts::family(fonts::DOC_SANS),
+            DocFont::Geist => fonts::family(fonts::DOC_GEIST),
             DocFont::Mono => fonts::family(fonts::MONO_FAMILY),
         }
     }
@@ -462,6 +465,7 @@ impl TypographySettings {
         match self.doc_font {
             DocFont::Serif => fonts::family(fonts::DOC_SERIF_MEDIUM),
             DocFont::Sans => fonts::family(fonts::DOC_SANS_MEDIUM),
+            DocFont::Geist => fonts::family(fonts::DOC_GEIST_MEDIUM),
             DocFont::Mono => fonts::family(fonts::MONO_MEDIUM),
         }
     }
@@ -470,6 +474,7 @@ impl TypographySettings {
         match self.doc_font {
             DocFont::Serif => fonts::family(fonts::DOC_SERIF_SEMIBOLD),
             DocFont::Sans => fonts::family(fonts::DOC_SANS_SEMIBOLD),
+            DocFont::Geist => fonts::family(fonts::DOC_GEIST_SEMIBOLD),
             DocFont::Mono => fonts::family(fonts::MONO_SEMIBOLD),
         }
     }
@@ -478,6 +483,7 @@ impl TypographySettings {
         match self.doc_font {
             DocFont::Serif => fonts::family(fonts::DOC_SERIF_BOLD),
             DocFont::Sans => fonts::family(fonts::DOC_SANS_BOLD),
+            DocFont::Geist => fonts::family(fonts::DOC_GEIST_BOLD),
             DocFont::Mono => fonts::family(fonts::MONO_BOLD),
         }
     }
@@ -486,6 +492,7 @@ impl TypographySettings {
         match self.doc_font {
             DocFont::Serif => fonts::family(fonts::DOC_SERIF_ITALIC),
             DocFont::Sans => fonts::family(fonts::DOC_SANS_ITALIC),
+            DocFont::Geist => fonts::family(fonts::DOC_GEIST_ITALIC),
             DocFont::Mono => fonts::family(fonts::MONO_ITALIC),
         }
     }
@@ -494,10 +501,8 @@ impl TypographySettings {
         match self.doc_font {
             DocFont::Serif => fonts::family(fonts::DOC_SERIF_BOLD_ITALIC),
             DocFont::Sans => fonts::family(fonts::DOC_SANS_BOLD_ITALIC),
-            DocFont::Mono => {
-                // IBM Plex Mono has no bold-italic in the bundle; bold is closest.
-                fonts::family(fonts::MONO_BOLD)
-            }
+            // Neither family has a bold italic face in the bundle.
+            DocFont::Mono | DocFont::Geist => self.body_bold_family(),
         }
     }
 
@@ -572,6 +577,10 @@ impl Theme {
 
     pub fn toolbar_height(&self) -> f32 {
         self.metrics.toolbar_height * self.chrome_scale
+    }
+
+    pub fn menu_height(&self) -> f32 {
+        self.control_height() + 4.0 * self.unit()
     }
 
     pub fn tab_height(&self) -> f32 {

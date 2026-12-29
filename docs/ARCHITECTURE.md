@@ -114,7 +114,7 @@ Most functions are pure (`(text, parsed) -> Option<Transaction>`) and preserve u
 
 `OpenDoc` (`doc.rs`) groups the `Document` with its cached `Arc<ParsedDoc>` + revision, `DocStats`, per-view state (`SourceState`, `VisualState`, `PreviewState`), recovery key, external-change state and snapshot timestamps. When a document is switched or a preset changes, `sync.reset(...)` resets scroll synchronization.
 
-`OpenDoc::refresh_parse` parses documents up to `SYNC_PARSE_LIMIT` (400,000 bytes) synchronously. For larger documents it sends a copy-on-write `TextSnapshot` to `ParseService`. The worker coalesces requests per document and converts the snapshot to a string off the UI thread. It keeps the previous parse and text for `parse_markdown_incremental`, which falls back to a full parse when it cannot safely reuse blocks.
+`OpenDoc::refresh_parse` parses documents up to `SYNC_PARSE_LIMIT` (96 KiB) synchronously. Larger files open with their source available while `ParseService` builds the first block model and statistics from a copy-on-write `TextSnapshot`. The worker coalesces requests per document and converts the snapshot to a string off the UI thread. It keeps the previous parse and text for `parse_markdown_incremental`, which falls back to a full parse when it cannot safely reuse blocks.
 
 `OpenDoc::accept_parse` accepts a result only if the document ID matches and the revision is both current and newer than the cached parse. Search uses the current document text even when the parse lags behind.
 
@@ -128,7 +128,7 @@ Most functions are pure (`(text, parsed) -> Option<Transaction>`) and preserve u
 4. keyboard shortcuts (suppressed while a modal or the recovery prompt is open);
 5. file drag-and-drop (`InputState::raw.dropped_files`);
 6. close-request handling (cancel close and show “Save changes before quitting?” when dirty);
-7. panels: in normal mode: top tab bar (42 px), toolbar (44 px, top or bottom), bottom status bar (28 px), left sidebar (resizable, outline/find), central `egui_dock` area; in focus mode a single full-window pane with a floating “Distraction-free · Esc” hint;
+7. panels: in normal mode: menu bar (36 px), document tabs (42 px when documents are open), toolbar (44 px, top or bottom), bottom status bar (28 px), left sidebar (resizable, outline/find), central `egui_dock` area; in focus mode a single full-window pane with a floating “Distraction-free · Esc” hint;
 8. overlays: Settings, Shortcuts and About windows, then `app_ui/modals.rs` for document confirmations, save failures, preset forms and recovery, then toasts;
 9. automation capture/benchmark/exit logic and frame-time recording.
 
@@ -213,7 +213,8 @@ The shared anchor is a `ScrollAnchor { byte, fraction }`: the containing block's
 A single engine used by Visual and Preview:
 
 - `InlineBase { kind, size, color, bold, italic, line_height }` with constructors `body(theme, typo, quote)` and `heading(theme, typo, level)` derived from `TypographySettings` (document typeface, heading scale 1.95×/1.55×/1.28×/1.12×/1.0×/0.92×, density-dependent line height).
-- `inline_job(text, content, theme, typo, base, wrap_width, hide_markers)` builds a `LayoutJob` from the block content using `inline::parse_inlines`: strong → bold face, emphasis → italic face, both → bold-italic face, strikethrough → strike + secondary colour, code → monospace medium + string colour + code background, links → accent + underline, images → accent italic, inline math → Unicode-substituted italic, footnote refs → small accent superscript. Delimiters are dimmed when markers are visible and hidden (removed from output) when `hide_markers` is true. Document faces use the bundled Spectral (serif), Fira Sans (sans) and IBM Plex Mono (mono) families; mono bold-italic falls back to bold.
+- `inline_job(text, content, theme, typo, base, wrap_width, hide_markers)` builds a `LayoutJob` from the block content using `inline::parse_inlines`: strong → bold face, emphasis → italic face, both → bold-italic face, strikethrough → strike + secondary colour, code → monospace medium + string colour + code background, links → accent + underline, images → accent italic, inline math → Unicode-substituted italic, footnote refs → small accent superscript. Delimiters are dimmed when markers are visible and hidden (removed from output) when `hide_markers` is true.
+- `BaseKind::Document` uses `TypographySettings::doc_font` independently of `Config::ui_font`. For combined bold and italic text, Spectral uses Bold Italic, Fira Sans uses Medium Italic, and Geist and IBM Plex Mono use Bold. `BaseKind::Mono` keeps code in IBM Plex Mono.
 - `latex_to_unicode` maps common LaTeX tokens, `^`/`_` groups to Unicode superscripts/subscripts for inline math in the flow of text; block math uses the full painter renderer.
 - `render_block` handles paragraphs, headings, code cards (syntax-highlighted `LayoutJob`, language label, copy button in preview), Mermaid cards (via `liltmd-render`), math cards (via `liltmd-render`, centered), blockquotes (accent-tinted left bar, secondary text colour, recursive children with reduced width), lists (bullets with accent dots, ordered numbers, task checkboxes painted and togglable in Visual, recursive children), tables (natural column widths fitted to the column, header fill with rounded top corners, per-column alignment, horizontal hairlines, outer border), thematic breaks, raw HTML/unknown cards (labelled, never dropped), footnote definitions, and YAML front matter (a subtle card with monospace keys and values; format label from `FrontMatter::format`).
 - `LeafEditor` is the injectable hook for the Visual view's inline editor; `render_block_with` substitutes it for the matching leaf.
@@ -246,9 +247,11 @@ The entry points under `crates/liltmd-app/src` depend on how the user invokes th
 
 `Config` stores the theme, typography, window size, presets, last layout, toolbar groups and position, panel visibility, sidebar tab, session restore flag, and last directory. It keeps up to 12 recent files, deduplicated by normalized path. Custom presets map names to `DockState` JSON.
 
-`TypographySettings` stores `doc_font` (Serif, Sans, or Mono), document size, reading width, density, source size, wrapping, line numbers, and visual markers. Both settings structs use `#[serde(default)]` for missing fields. The app saves settings atomically by renaming a temporary file about 0.8 seconds after the last change and on quit.
+`Config::ui_font` controls menus and panels independently of `TypographySettings::doc_font` (Serif, Sans, or Mono). `TypographySettings` also stores document size, reading width, density, source size, wrapping, line numbers, and visual markers. The app saves settings atomically by renaming a temporary file about 0.8 seconds after the last change and on quit.
 
-Settings, Keyboard shortcuts and About use `responsive_window` in `settings_ui.rs` to fit the viewport at the chosen interface scale and density. They share `widgets::dialog_frame` and `widgets::dialog_title` with the modal dialogs. Settings scrolls through Appearance, Typography & reading, Source editor and Workspace. `reload_theme` reapplies the global style when the mode, family, custom themes, scale or density changes.
+Missing fields use `#[serde(default)]`. In otherwise valid settings, `default_if_invalid` resets an unrecognized `ui_font` to Geist or discards an invalid `updates.available` release. Neither case changes the automatic check preference. Malformed JSON still causes `Config::load` to use the full default configuration.
+
+Settings uses `egui::Modal` to keep focus inside the dialog. The category list becomes a selector when space is tight. Only the selected category scrolls. Keyboard shortcuts and About use `responsive_window` in `settings_ui.rs`. `reload_theme` reapplies the global style when the mode, family, custom themes, scale or density changes.
 
 `themes.rs` stores theme families in `Config::theme_family` (`liltmd`, `solarized`, …, or `custom:<name>`). A `ThemeSpec` of nine hex colours is expanded by `palette_from_spec` into all semantic tokens (tints via colour mixing, on-accent text from accent luminance, derived success/warning/danger, scrollbar alphas, shadows). Custom files in `<data dir>/themes/*.json` are read at startup and on demand; a custom theme applies its own `dark` flag when selected.
 
@@ -272,8 +275,10 @@ Supports flowcharts (`flowchart`/`graph` with `TD|TB|LR|RL|BT`): node shapes (`[
 
 | Thread | Work |
 | --- | --- |
-| UI thread (winit event loop) | All rendering, input, document edits (small, synchronous splices), synchronous parse for documents ≤ 400 KB, config writes (debounced, small), periodic external stat calls. |
-| `liltmd-parse` worker | Parsing + stats for documents > 400 KB; coalesces queued requests and drops stale revisions. |
+| UI thread (winit event loop) | Rendering, input, document edits, synchronous parse through 96 KiB, debounced config writes and periodic external stat calls. |
+| `liltmd-parse` worker | Parsing and stats above 96 KiB; coalesces queued requests and drops stale revisions. |
+| `liltmd-search` worker | Starts on demand for Find above 400,000 bytes. Results must match the active document, revision, query options and request generation. |
+| `liltmd-recovery` worker | Scans and prunes drafts in one pass at startup. Automation skips this scan. |
 | `liltmd-snapshots` worker | Recovery snapshot materialization, JSON serialization and atomic `<data>/recovery/<key>.json` writes; coalesces queued snapshots per document and skips cancelled/superseded ones. |
 | wgpu/eframe | GPU submission on the same thread via wgpu; vsync-driven redraws, event-driven otherwise. |
 | rfd | Native dialogs (modal to the calling thread by design of the OS APIs). |

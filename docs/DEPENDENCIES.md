@@ -4,7 +4,7 @@ LiltMD is distributed under the MIT License (see [`LICENSE`](../LICENSE)).
 This document records the direct dependencies, the bundled fonts, the
 transitive license landscape, and how to reproduce a release build.
 
-- Project version: `0.3.0`
+- Project version: `0.4.0`
 - Rust toolchain: current stable, tested with `1.100` (see [Reproducible builds](#reproducible-builds))
 - Dependency versions below reflect the committed `Cargo.lock` at the time of
   writing. `Cargo.lock` is the source of truth for exact versions.
@@ -49,6 +49,8 @@ transitive license landscape, and how to reproduce a release build.
 | `thiserror` | 2.0.24 | MIT OR Apache-2.0 | `liltmd-core` | Ergonomic, typed error enums for the document core. Chosen over `anyhow` so library callers can match on concrete error variants. |
 | `dirs` | 6.0.0 | MIT OR Apache-2.0 | `liltmd-core`, `liltmd-app` | Platform config/data directories (`APPDATA`, `Library/Application Support`, XDG). Chosen for a tiny, well-maintained cross-platform API. |
 | `crossbeam-channel` | 0.5.17 | MIT OR Apache-2.0 | `liltmd-app` | Multi-producer/multi-consumer channels that move parse, render and file results from worker threads to the UI thread without blocking the frame loop. Chosen for performance and a simple API. |
+| `semver` | 1.0.28 | MIT OR Apache-2.0 | `liltmd-app` | Semantic-version parsing and ordering for release tags and installed-version comparison. Chosen as the standard Rust implementation and because it serializes with `serde`, so cached release metadata persists with preferences. |
+| `ureq` | 3.6.1 | MIT OR Apache-2.0 | `liltmd-app` | Lightweight blocking HTTP client for the background release check. Built with `default-features = false` and `features = ["rustls"]` to use TLS without OpenSSL; the worker thread applies a timeout, disables redirects, sends a static user agent and caps the response body. |
 | `image` | 0.25.10 | MIT OR Apache-2.0 | `liltmd-app` | PNG encoding of UI screenshots (automation/QA mode) and decoding of the window icon. Chosen with `default-features = false` and `features = ["png"]` so only the required codec is compiled in. |
 | `log` | 0.4.35 | MIT OR Apache-2.0 | `liltmd-app` | Logging facade used throughout the app. Chosen as the ecosystem-standard logging API. |
 | `env_logger` | 0.11.13 | MIT OR Apache-2.0 | `liltmd-app` | Logging backend controlled by `RUST_LOG`. Chosen so debug output can be enabled without recompiling. |
@@ -64,12 +66,14 @@ transitive license landscape, and how to reproduce a release build.
 
 ## Bundled fonts
 
-The app bundles three typefaces under `assets/fonts/`. All three are licensed
+The app bundles five typefaces under `assets/fonts/`. All are licensed
 under the **SIL Open Font License 1.1 (OFL-1.1)**, which permits bundling and
 redistribution with software. The full license texts ship next to the fonts:
 
 | Family | Files | License | Copyright / source |
 | --- | --- | --- | --- |
+| Geist | `Geist-Regular.ttf`, `Geist-Medium.ttf`, `Geist-SemiBold.ttf`, `Geist-Bold.ttf`, `Geist-Italic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-Geist.txt` | Copyright 2024 The Geist Project Authors. [Google Fonts](https://github.com/google/fonts/tree/0d11d80dc5c949c0c8e6157fd18d79d6f786c334/ofl/geist). Default interface font and optional document typeface. |
+| Source Sans 3 | `SourceSans3-Regular.ttf`, `SourceSans3-Medium.ttf`, `SourceSans3-Semibold.ttf`, `SourceSans3-Bold.ttf`, `SourceSans3-It.ttf` | SIL OFL 1.1: `assets/fonts/OFL-SourceSans3.txt` | Copyright 2010-2022 Adobe. [Release 3.052R](https://github.com/adobe-fonts/source-sans/tree/3.052R/TTF). Compact interface alternative. |
 | Fira Sans | `FiraSans-Regular.ttf`, `FiraSans-Medium.ttf`, `FiraSans-SemiBold.ttf`, `FiraSans-Bold.ttf`, `FiraSans-Italic.ttf`, `FiraSans-MediumItalic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-FiraSans.txt` | Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A. Source: `google/fonts` (`ofl/firasans`). |
 | Spectral | `Spectral-Regular.ttf`, `Spectral-Medium.ttf`, `Spectral-SemiBold.ttf`, `Spectral-Bold.ttf`, `Spectral-Italic.ttf`, `Spectral-BoldItalic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-Spectral.txt` | Copyright 2017 The Spectral Project Authors (https://github.com/productiontype/Spectral). Source: `google/fonts` (`ofl/spectral`). |
 | IBM Plex Mono | `IBMPlexMono-Regular.ttf`, `IBMPlexMono-Medium.ttf`, `IBMPlexMono-SemiBold.ttf`, `IBMPlexMono-Bold.ttf`, `IBMPlexMono-Italic.ttf` | SIL OFL 1.1: `assets/fonts/OFL-IBMPlexMono.txt` | Copyright (c) 2017 IBM Corp. (Reserved Font Name "Plex"). Source: `google/fonts` (`ofl/ibmplexmono`). |
@@ -77,8 +81,10 @@ redistribution with software. The full license texts ship next to the fonts:
 Notes:
 
 - The OFL permits use, study, modification and redistribution of the fonts as
-  part of a larger work. The fonts are bundled unmodified, and their license
-  texts are redistributed alongside them.
+  part of a larger work. The license texts are redistributed alongside the fonts.
+- Geist uses static instances of the linked variable fonts. We used
+  `fontTools.varLib.instancer` 4.59.0 with `--no-recalc-timestamp --update-name-table`
+  at weights 400, 500, 600 and 700 for upright text and 400 for italic.
 - `eframe`'s `default_fonts` feature pulls in `epaint_default_fonts` 0.38.1,
   which carries `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`. Those
   fonts are only fallbacks for glyphs not covered by the bundled families; the
@@ -88,27 +94,32 @@ Notes:
 
 ## Transitive dependencies
 
-At the time of writing, `cargo metadata --format-version 1` resolves
-**493 packages**: the 3 workspace crates plus **490 third-party crates**.
+`cargo metadata --locked --format-version 1` resolves **513 packages**:
+the 3 workspace crates plus **510 third-party crates** across all targets.
 The graph is dominated by permissive licenses:
 
 | License expression | Packages |
 | --- | ---: |
-| `MIT OR Apache-2.0` | 224 |
-| `MIT` | 111 |
-| `Apache-2.0 OR MIT` | 50 |
+| `MIT OR Apache-2.0` | 232 |
+| `MIT` | 112 |
+| `Apache-2.0 OR MIT` | 51 |
 | `Unicode-3.0` | 18 |
 | `MIT/Apache-2.0` | 16 |
 | `Zlib OR Apache-2.0 OR MIT` | 13 |
 | `Apache-2.0` | 12 |
 | `Unlicense OR MIT` | 8 |
 | `MIT OR Apache-2.0 OR Zlib` | 6 |
-| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 4 |
+| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 5 |
 | `Zlib` | 4 |
-| Other permissive or dual-licensed expressions (`BSD-*`, `ISC`, `0BSD`, `BSL-1.0`, `Unlicense/MIT`, `Zlib OR ...`, `Unicode-DFS-2016`, `OFL-1.1`, `Ubuntu-font-1.0`, `MPL-2.0`, ...) | 28 |
+| Other expressions, including BSD, ISC, MPL-2.0 and combined font and TLS licenses | 36 |
 
 Non-dual / notable transitive licenses worth knowing about:
 
+- Update checks use `rustls` (Apache-2.0 OR ISC OR MIT) and `webpki-roots`
+  (CDLA-Permissive-2.0). The Windows build uses `aws-lc-rs` and `aws-lc-sys`.
+  Their combined terms include ISC, Apache-2.0, MIT and BSD-3-Clause. Retain
+  the upstream copyright and license notices when redistributing. `ring`
+  (Apache-2.0 AND ISC) is also in the lockfile.
 - `option-ext` 0.2.0: **MPL-2.0** (pulled in by `dirs`). File-level copyleft;
   unmodified use in a larger work is permitted.
 - `self_cell` 1.3.0: `Apache-2.0 OR GPL-2.0-only`; LiltMD relies on the
@@ -130,6 +141,8 @@ is GPL-only or AGPL.
 
 ## Reproducible builds
 
+- **Native tools:** Install a C compiler and CMake for AWS-LC. On Windows,
+  install NASM if your build requires assembling the native sources.
 - **Toolchain:** Use current stable Rust, as CI does. The workspace declares
   `rust-version = "1.89"`, but that version cannot build the locked app.
   For example, `eframe` pulls in `parlance` 0.1.2, which requires Rust 1.96.
@@ -181,9 +194,9 @@ is GPL-only or AGPL.
   - Windows: `pwsh packaging/windows/build-installer.ps1` (Inno Setup, or a
     portable zip fallback) -> `dist/`.
   - macOS: `bash packaging/macos/bundle.sh` -> `dist/LiltMD.app`,
-    `dist/liltmd-0.3.0-macos-<arch>.zip` and `dist/liltmd-0.3.0-macos-<arch>.dmg`.
-  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.3.0-linux-<arch>.tar.gz`,
-    `dist/liltmd_0.3.0_<debarch>.deb` when `dpkg-deb` is available, and an
+    `dist/liltmd-0.4.0-macos-<arch>.zip` and `dist/liltmd-0.4.0-macos-<arch>.dmg`.
+  - Linux: `bash packaging/linux/package.sh` -> `dist/liltmd-0.4.0-linux-<arch>.tar.gz`,
+    `dist/liltmd_0.4.0_<debarch>.deb` when `dpkg-deb` is available, and an
     AppImage when `appimagetool` is already installed.
 
 ## Verification
@@ -206,7 +219,7 @@ PY
 
 - The CI workflow (`.github/workflows/ci.yml`, job `licenses`) runs the same
   `cargo metadata` query and uploads a `third-party-licenses` artifact with a
-  complete package/license table for every release build.
+  complete package and license table. Run `cargo metadata --locked --format-version 1 | python scripts/check_licenses.py` to reproduce it. Missing licenses and expressions outside the reviewed set fail the job.
 - When adding or upgrading a dependency, update this file and confirm the
   license is compatible with MIT distribution. Prefer `MIT`, `Apache-2.0`,
   `MIT OR Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`,

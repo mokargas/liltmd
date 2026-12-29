@@ -101,7 +101,7 @@ impl LiltMdApp {
     pub fn find_replace_controls(&mut self, ui: &mut Ui) {
         let p = self.theme.palette;
         let theme = self.theme;
-        self.refresh_search();
+        self.refresh_search_in(ui.ctx());
         let width = ui.available_width();
 
         // Find row
@@ -118,29 +118,36 @@ impl LiltMdApp {
         if find_resp.changed() {
             self.search.dirty = true;
             self.search.active = 0;
-            self.refresh_search();
+            self.refresh_search_in(ui.ctx());
         }
-        if find_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.search_step(true);
-            self.search.focus_requested = true;
+        if find_resp.lost_focus() {
+            let previous =
+                ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter));
+            if previous || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            {
+                self.search_step(!previous);
+                find_resp.request_focus();
+            }
         }
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             // Match count / status
-            let status = if let Some(err) = &self.search.error {
-                err.clone()
+            let status: std::borrow::Cow<'_, str> = if let Some(err) = &self.search.error {
+                std::borrow::Cow::Borrowed(err.as_str())
             } else if self.search.query.is_empty() {
-                "Type to search".to_string()
+                std::borrow::Cow::Borrowed("Type to search")
+            } else if self.search.searching {
+                std::borrow::Cow::Borrowed("Searching…")
             } else if self.search.matches.is_empty() {
-                "No results".to_string()
+                std::borrow::Cow::Borrowed("No results")
             } else {
-                format!(
+                std::borrow::Cow::Owned(format!(
                     "{} of {}",
                     self.search.active + 1,
                     self.search.matches.len()
-                )
+                ))
             };
             let color = if self.search.error.is_some() {
                 p.danger
@@ -193,7 +200,7 @@ impl LiltMdApp {
             {
                 self.search.case_sensitive = !self.search.case_sensitive;
                 self.search.dirty = true;
-                self.refresh_search();
+                self.refresh_search_in(ui.ctx());
             }
             if widgets::chip(ui, &theme, "Word", self.search.whole_word, None)
                 .on_hover_text("Whole word")
@@ -201,7 +208,7 @@ impl LiltMdApp {
             {
                 self.search.whole_word = !self.search.whole_word;
                 self.search.dirty = true;
-                self.refresh_search();
+                self.refresh_search_in(ui.ctx());
             }
             if widgets::chip(ui, &theme, ".*", self.search.regex, None)
                 .on_hover_text("Regular expression")
@@ -209,7 +216,7 @@ impl LiltMdApp {
             {
                 self.search.regex = !self.search.regex;
                 self.search.dirty = true;
-                self.refresh_search();
+                self.refresh_search_in(ui.ctx());
             }
         });
 
@@ -226,6 +233,7 @@ impl LiltMdApp {
             );
             if replace_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 self.replace_current();
+                self.refresh_search_in(ui.ctx());
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -234,11 +242,13 @@ impl LiltMdApp {
                     if widgets::button(ui, &theme, "Replace", None, ButtonKind::Secondary).clicked()
                     {
                         self.replace_current();
+                        self.refresh_search_in(ui.ctx());
                     }
                     if widgets::button(ui, &theme, "Replace all", None, ButtonKind::Secondary)
                         .clicked()
                     {
                         self.replace_all();
+                        self.refresh_search_in(ui.ctx());
                     }
                 });
             });
@@ -251,5 +261,49 @@ impl LiltMdApp {
                     .color(p.danger),
             );
         }
+    }
+}
+
+#[test]
+fn find_enter_and_shift_enter_wrap_in_opposite_directions() {
+    use egui::{Event, Key, Modifiers, RawInput};
+
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = crate::app::screenshot_app(&ctx, dir.path());
+    app.new_document();
+    assert!(app.apply_tx(liltmd_core::Transaction::replace(
+        "type",
+        0,
+        0,
+        "hit hit hit"
+    )));
+    app.search.query = "hit".into();
+    app.search.focus_requested = true;
+    let mut frame = |input| {
+        let mut output = ctx.run_ui(input, |ui| app.find_replace_controls(ui));
+        output.textures_delta.clear();
+        app.active_doc().unwrap().source.cursor
+    };
+    frame(RawInput::default());
+    for (modifiers, expected) in [
+        (Modifiers::SHIFT, 8),
+        (Modifiers::NONE, 0),
+        (Modifiers::NONE, 4),
+    ] {
+        let enter = |pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let cursor = frame(RawInput {
+            events: vec![enter(true), enter(false)],
+            ..Default::default()
+        });
+        assert_eq!(cursor, expected, "Enter with {modifiers:?}");
+        frame(RawInput::default());
+        assert!(ctx.memory(|m| m.has_focus(Id::new("liltmd-find-input"))));
     }
 }

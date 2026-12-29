@@ -8,7 +8,8 @@ Writes bench-large.md (164 KB, 4,205 lines, 1,464 blocks: 500 sections mixing
 headings, paragraphs with inline formatting and links, bullet lists, tables,
 Rust code blocks and quotes) and bench-huge.md (the same content repeated 10x,
 ~1.6 MB, 42,041 lines, 14,640 blocks). Also generates the viewport stress
-cases: 2 MiB of mixed Markdown, a 2,000-row table and a large Rust block.
+cases: 2 MiB of mixed Markdown, a 2,000-row table, a large Rust block,
+a 256 KiB logical line and 399 KB of sections below the old parse cutoff.
 """
 import os
 import sys
@@ -104,6 +105,8 @@ def main() -> int:
     for name, text in [
         ("large", doc), ("huge", doc * 10), ("mixed", build_mixed()),
         ("table", build_table()), ("code", build_code()),
+        ("long-line", "word " * 52428 + "tail"),
+        ("medium", (doc * 3)[:398_990] + "\n\nEdit here"),
     ]:
         path = os.path.join(out_dir, f"bench-{name}.md")
         with open(path, "w", encoding="utf-8", newline="\n") as f:

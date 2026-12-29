@@ -40,7 +40,9 @@ $runs = @(
     @("table-default", "bench-table.md", "default"),
     @("table-reading", "bench-table.md", "reading"),
     @("code-default",  "bench-code.md",  "default"),
-    @("code-reading",  "bench-code.md",  "reading")
+    @("code-reading",  "bench-code.md",  "reading"),
+    @("medium-source", "bench-medium.md", "source"),
+    @("long-line-source", "bench-long-line.md", "source")
 )
 
 foreach ($run in $runs) {

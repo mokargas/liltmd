@@ -19,7 +19,10 @@ use crate::config::same_path;
 /// Documents up to this size are parsed synchronously on the UI thread so
 /// edits reach every view in the same frame. Larger documents are parsed on a
 /// background worker and views show the last parsed revision until it lands.
-pub const SYNC_PARSE_LIMIT: usize = 400_000;
+pub const SYNC_PARSE_LIMIT: usize = 96 * 1024;
+
+/// Sentinel for a document whose initial parse has not completed yet.
+const PARSED_NONE: u64 = u64::MAX;
 
 /// Text supplied to the parse worker. Snapshot requests keep the UI thread
 /// copy-free and let the worker materialize the string.
@@ -57,6 +60,13 @@ struct CachedParse {
     parsed: Arc<ParsedDoc>,
 }
 
+/// Whether a parse request is still the newest revision for its document.
+enum RequestState {
+    Current,
+    Superseded,
+    Forgotten,
+}
+
 /// Background parse result.
 pub struct ParseResult {
     pub doc_id: u64,
@@ -77,6 +87,16 @@ pub struct ParseService {
 
 impl ParseService {
     pub fn start() -> Self {
+        Self::start_inner(None)
+    }
+
+    /// Start the worker and wake the UI when a parse result is ready, so a
+    /// background parse never waits for the next pointer or keyboard event.
+    pub fn start_with_repaint(ctx: &egui::Context) -> Self {
+        Self::start_inner(Some(ctx.clone()))
+    }
+
+    fn start_inner(repaint: Option<egui::Context>) -> Self {
         let (tx, req_rx) = unbounded::<ParseMessage>();
         let (res_tx, rx) = unbounded::<ParseResult>();
         let latest: Arc<Mutex<HashMap<u64, u64>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -99,27 +119,36 @@ impl ParseService {
                         ParseMessage::Request(req) => req,
                     };
                     // Coalesce queued requests: only parse the newest text per doc.
+                    let mut cancelled = false;
                     while let Ok(next) = req_rx.try_recv() {
                         match next {
                             ParseMessage::Forget(doc_id) => {
                                 cache.remove(&doc_id);
+                                if doc_id == req.doc_id {
+                                    cancelled = true;
+                                }
                             }
                             ParseMessage::Request(newer) => {
-                                if newer.doc_id == req.doc_id {
+                                if cancelled || newer.doc_id == req.doc_id {
                                     req = newer;
+                                    cancelled = false;
                                 } else {
-                                    if !Self::is_stale(&latest_worker, &req) {
-                                        Self::parse_and_send(req, &res_tx, &mut cache);
-                                    }
+                                    Self::parse_and_send(
+                                        req,
+                                        &res_tx,
+                                        &mut cache,
+                                        &latest_worker,
+                                        &repaint,
+                                    );
                                     req = newer;
                                 }
                             }
                         }
                     }
-                    if Self::is_stale(&latest_worker, &req) {
+                    if cancelled || Self::is_stale(&latest_worker, &req) {
                         continue;
                     }
-                    Self::parse_and_send(req, &res_tx, &mut cache);
+                    Self::parse_and_send(req, &res_tx, &mut cache, &latest_worker, &repaint);
                 }
             })
             .ok();
@@ -133,28 +162,68 @@ impl ParseService {
     }
 
     fn is_stale(latest: &Arc<Mutex<HashMap<u64, u64>>>, req: &ParseRequest) -> bool {
-        latest
-            .lock()
-            .map(|map| map.get(&req.doc_id).copied().unwrap_or(0) != req.revision)
-            .unwrap_or(false)
+        Self::is_stale_revision(latest, req.doc_id, req.revision)
+    }
+
+    fn is_stale_revision(
+        latest: &Arc<Mutex<HashMap<u64, u64>>>,
+        doc_id: u64,
+        revision: u64,
+    ) -> bool {
+        !matches!(
+            Self::request_state(latest, doc_id, revision),
+            RequestState::Current
+        )
+    }
+
+    fn request_state(
+        latest: &Arc<Mutex<HashMap<u64, u64>>>,
+        doc_id: u64,
+        revision: u64,
+    ) -> RequestState {
+        match latest.lock() {
+            Ok(map) => match map.get(&doc_id).copied() {
+                Some(current) if current == revision => RequestState::Current,
+                Some(_) => RequestState::Superseded,
+                None => RequestState::Forgotten,
+            },
+            Err(_) => RequestState::Forgotten,
+        }
     }
 
     fn parse_and_send(
         req: ParseRequest,
         tx: &Sender<ParseResult>,
         cache: &mut HashMap<u64, CachedParse>,
+        latest: &Arc<Mutex<HashMap<u64, u64>>>,
+        repaint: &Option<egui::Context>,
     ) {
-        let materialized = req.text.into_text();
-        let parsed = Arc::new(match cache.get(&req.doc_id) {
-            Some(previous) => {
-                parse_markdown_incremental(previous.parsed.as_ref(), &previous.text, &materialized)
-            }
-            None => parse_markdown(&materialized),
-        });
-        let stats = doc_stats(&materialized);
-        let text = Arc::new(materialized);
+        if Self::is_stale(latest, &req) {
+            return;
+        }
         let doc_id = req.doc_id;
         let revision = req.revision;
+        let materialized = req.text.into_text();
+        if Self::is_stale_revision(latest, doc_id, revision) {
+            return;
+        }
+        let text = Arc::new(materialized);
+        let parsed = Arc::new(match cache.get(&doc_id) {
+            Some(previous) => {
+                parse_markdown_incremental(previous.parsed.as_ref(), &previous.text, text.as_str())
+            }
+            None => parse_markdown(text.as_str()),
+        });
+        match Self::request_state(latest, doc_id, revision) {
+            RequestState::Current => {}
+            RequestState::Superseded => {
+                // Keep the parse as the incremental base for the newer revision.
+                cache.insert(doc_id, CachedParse { text, parsed });
+                return;
+            }
+            RequestState::Forgotten => return,
+        }
+        let stats = doc_stats(text.as_str());
         cache.insert(
             doc_id,
             CachedParse {
@@ -162,13 +231,20 @@ impl ParseService {
                 parsed: Arc::clone(&parsed),
             },
         );
-        let _ = tx.send(ParseResult {
-            doc_id,
-            revision,
-            text,
-            parsed,
-            stats,
-        });
+        if tx
+            .send(ParseResult {
+                doc_id,
+                revision,
+                text,
+                parsed,
+                stats,
+            })
+            .is_ok()
+        {
+            if let Some(ctx) = repaint {
+                ctx.request_repaint();
+            }
+        }
     }
 
     pub fn request(&self, doc_id: u64, revision: u64, text: String) {
@@ -188,8 +264,11 @@ impl ParseService {
 
     fn enqueue(&self, doc_id: u64, revision: u64, text: ParseInput) {
         if let Ok(mut map) = self.latest.lock() {
-            if map.get(&doc_id).copied() == Some(revision) {
-                return;
+            if let Some(current) = map.get(&doc_id).copied() {
+                // Ignore duplicate or older revisions still queued or in flight.
+                if revision <= current {
+                    return;
+                }
             }
             map.insert(doc_id, revision);
         }
@@ -239,6 +318,7 @@ pub struct PendingSnapshot {
     path: Option<PathBuf>,
     title: String,
     text: liltmd_core::document::TextSnapshot,
+    bom: bool,
     saved_at_ms: u64,
     disk_hash: Option<u64>,
     disk_len: Option<u64>,
@@ -257,6 +337,7 @@ impl PendingSnapshot {
             path: self.path,
             title: self.title,
             text: self.text.into_text(),
+            bom: self.bom,
             saved_at_ms: self.saved_at_ms,
             disk_hash: self.disk_hash,
             disk_len: self.disk_len,
@@ -504,10 +585,18 @@ pub struct SourceState {
 
 impl SourceState {
     fn new(text: &str, revision: u64) -> Self {
+        Self::from_owned(text.to_owned(), revision)
+    }
+
+    /// Build state by taking ownership of the text, avoiding an extra copy when
+    /// the caller already has the loaded document string.
+    fn from_owned(text: String, revision: u64) -> Self {
+        let line_count = text.lines().count().max(1);
+        let line_starts = liltmd_core::text::line_starts(&text);
         Self {
             galley_cache: None,
             selection: None,
-            mirror: text.to_string(),
+            mirror: text,
             mirror_rev: revision,
             cursor: 0,
             prefer_next_row: false,
@@ -518,12 +607,12 @@ impl SourceState {
             highlight_rev: u64::MAX,
             highlight_width: 0.0,
             visible_lines: 0..0,
-            line_count: text.lines().count().max(1),
+            line_count,
             focus_requested: false,
             viewport: None,
             last_scroll_offset: 0.0,
             scroll_anchor_line: 0,
-            line_starts: liltmd_core::text::line_starts(text),
+            line_starts,
             code_cache: HashMap::new(),
             style_cache: crate::views::source::StyleCache::new(),
             last_galley: None,
@@ -639,7 +728,7 @@ impl OpenDoc {
             loaded.bom,
             loaded.stamp,
         );
-        Self::from_document(doc, title, &loaded.text)
+        Self::from_loaded_document(doc, title, loaded.text)
     }
 
     /// Create a document from a recovery snapshot.
@@ -648,7 +737,7 @@ impl OpenDoc {
             Some(path) => Document::from_file(
                 &snap.text,
                 path.clone(),
-                false,
+                snap.bom,
                 DiskStamp {
                     len: snap.disk_len.unwrap_or(0),
                     mtime_ms: snap.disk_mtime_ms.unwrap_or(0),
@@ -659,7 +748,6 @@ impl OpenDoc {
         };
         if snap.path.is_some() {
             // Recovered content is unsaved relative to the disk baseline.
-            doc.reload_text(&snap.text, false);
             doc.mark_dirty();
         }
         let mut open = Self::from_document(doc, snap.title.clone(), &snap.text);
@@ -672,18 +760,55 @@ impl OpenDoc {
         let revision = doc.revision();
         let parsed = Arc::new(parse_markdown(text));
         let stats = doc_stats(text);
+        let parsed_text = Arc::new(text.to_owned());
+        let source = SourceState::new(text, revision);
+        Self::from_parts(doc, title, parsed, parsed_text, revision, stats, source)
+    }
+
+    /// Build a document opened from disk. Small files parse synchronously;
+    /// large files defer parsing, stats and the parsed text copy to the worker.
+    fn from_loaded_document(doc: Document, title: String, text: String) -> Self {
+        let revision = doc.revision();
+        if text.len() > SYNC_PARSE_LIMIT {
+            let source = SourceState::from_owned(text, revision);
+            return Self::from_parts(
+                doc,
+                title,
+                Arc::new(ParsedDoc::default()),
+                Arc::new(String::new()),
+                PARSED_NONE,
+                DocStats::default(),
+                source,
+            );
+        }
+        let parsed = Arc::new(parse_markdown(&text));
+        let stats = doc_stats(&text);
+        let parsed_text = Arc::new(text.clone());
+        let source = SourceState::from_owned(text, revision);
+        Self::from_parts(doc, title, parsed, parsed_text, revision, stats, source)
+    }
+
+    fn from_parts(
+        doc: Document,
+        title: String,
+        parsed: Arc<ParsedDoc>,
+        parsed_text: Arc<String>,
+        parsed_rev: u64,
+        stats: DocStats,
+        source: SourceState,
+    ) -> Self {
         let recovery_key = recovery_key(doc.path.as_deref(), doc.id);
         Self {
             doc,
             title,
             parsed,
-            parsed_text: Arc::new(text.to_owned()),
-            parsed_rev: revision,
+            parsed_text,
+            parsed_rev,
             parse_pending: false,
             parse_started: Instant::now(),
-            parse_requested_rev: revision,
+            parse_requested_rev: parsed_rev,
             stats,
-            source: SourceState::new(text, revision),
+            source,
             visual: VisualState::default(),
             preview: PreviewState::default(),
             recovery_key,
@@ -708,6 +833,13 @@ impl OpenDoc {
         self.parsed_rev == self.doc.revision()
     }
 
+    /// True while a large document opened from disk is waiting for its first
+    /// background parse and stats. The document text itself is available, but
+    /// there is no parsed model to render or edit against yet.
+    pub fn initial_parse_pending(&self) -> bool {
+        self.parsed_rev == PARSED_NONE && !self.parsed_is_current()
+    }
+
     /// Display title for tabs: file name, with a marker for unsaved state.
     pub fn tab_title(&self) -> String {
         if self.is_dirty() {
@@ -729,11 +861,13 @@ impl OpenDoc {
             self.parse_pending = false;
             return;
         }
-        if self.parse_pending && self.parse_requested_rev == rev {
+        // A failed spawn or a stopped worker cannot deliver a pending revision.
+        let worker_running = service.handle.as_ref().is_some_and(|h| !h.is_finished());
+        if worker_running && self.parse_pending && self.parse_requested_rev == rev {
             return;
         }
         let len = self.doc.len_bytes();
-        if len <= SYNC_PARSE_LIMIT {
+        if len <= SYNC_PARSE_LIMIT || !worker_running {
             let mut text = String::new();
             self.doc.write_to(&mut text);
             self.parsed = Arc::new(parse_markdown(&text));
@@ -757,7 +891,10 @@ impl OpenDoc {
         if result.doc_id != self.doc.id {
             return false;
         }
-        if result.revision <= self.parsed_rev || result.revision != self.doc.revision() {
+        if result.revision != self.doc.revision() {
+            return false;
+        }
+        if self.parsed_rev != PARSED_NONE && result.revision <= self.parsed_rev {
             return false;
         }
         self.parsed = result.parsed;
@@ -824,16 +961,7 @@ impl OpenDoc {
 
     /// Build a recovery snapshot for this document.
     pub fn make_snapshot(&self) -> RecoverySnapshot {
-        let mut text = String::new();
-        self.doc.write_to(&mut text);
-        files::make_snapshot(
-            self.recovery_key.clone(),
-            self.doc.path.clone(),
-            self.title.clone(),
-            text,
-            self.doc.disk.as_ref(),
-            self.is_dirty(),
-        )
+        self.make_snapshot_request().materialize()
     }
 
     /// Build a recovery snapshot request without materializing the document
@@ -845,6 +973,7 @@ impl OpenDoc {
             path: self.doc.path.clone(),
             title: self.title.clone(),
             text: self.doc.text_snapshot(),
+            bom: self.doc.bom,
             saved_at_ms: now_ms(),
             disk_hash: disk.map(|d| d.hash),
             disk_len: disk.map(|d| d.len),
@@ -861,7 +990,20 @@ impl OpenDoc {
     ) -> Result<(), liltmd_core::CoreError> {
         let mut text = String::new();
         self.doc.write_to(&mut text);
-        let stamp = files::atomic_save(path, &text, self.doc.bom)?;
+        let baseline = self.doc.disk.as_ref().filter(|_| {
+            self.doc
+                .path
+                .as_deref()
+                .is_some_and(|original| paths_equal(original, path))
+        });
+        let stamp =
+            files::atomic_save_checked(path, &text, self.doc.bom, baseline).inspect_err(|err| {
+                if let liltmd_core::CoreError::SaveConflict(stamp) = err {
+                    self.external = ExternalState::Conflict {
+                        stamp: stamp.clone(),
+                    };
+                }
+            })?;
         self.doc.mark_saved(stamp, path.to_path_buf());
         self.title = path
             .file_name()
@@ -884,13 +1026,15 @@ impl OpenDoc {
         let loaded = files::load_file(&path)?;
         self.doc.reload_text(&loaded.text, loaded.bom);
         self.doc.disk = Some(loaded.stamp);
+        let revision = self.doc.revision();
         // Reset view mirrors so every pane rebuilds from the new content.
-        self.source = SourceState::new(&loaded.text, self.doc.revision());
+        self.source = SourceState::from_owned(loaded.text, revision);
         self.visual.view = Default::default();
         self.preview.block_rects.clear();
         self.preview.height_cache.clear();
         self.preview.last_rev = u64::MAX;
         self.external = ExternalState::Synced;
+        self.parse_pending = false;
         self.refresh_parse(service);
         Ok(())
     }
@@ -948,6 +1092,58 @@ mod tests {
 
     fn snapshot(key: &str, text: &str) -> RecoverySnapshot {
         files::make_snapshot(key.into(), None, "Doc".into(), text.into(), None, true)
+    }
+
+    #[test]
+    fn recovered_save_preserves_bom_and_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::new(dir.path().join("drafts"));
+        let path = dir.path().join("note.md");
+        std::fs::write(&path, "\u{feff}note  \r\n").unwrap();
+        let mut open = OpenDoc::from_loaded(&path, files::load_file(&path).unwrap());
+        open.doc
+            .apply(Transaction::new("edit").edit(liltmd_core::TextEdit::insert(0, "my ")))
+            .unwrap();
+        let svc = SnapshotService::start(store.clone());
+        svc.request_pending(open.make_snapshot_request());
+        drop(svc);
+        let mut restored = OpenDoc::from_recovery(&store.list_snapshots()[0]);
+        assert!(restored.is_dirty());
+        restored.save_to(&path, &store).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "\u{feff}my note  \r\n"
+        );
+    }
+
+    #[test]
+    fn save_rejects_external_edit_even_with_identical_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let store = RecoveryStore::new(dir.path().join("drafts"));
+        std::fs::write(&path, "base").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut open = OpenDoc::from_loaded(&path, files::load_file(&path).unwrap());
+        open.doc
+            .apply(Transaction::new("edit").edit(liltmd_core::TextEdit::insert(0, "my ")))
+            .unwrap();
+        store.write_snapshot(&open.make_snapshot()).unwrap();
+        std::fs::write(&path, "peer").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(open.save_to(&path, &store).is_err());
+        assert!(open.is_dirty());
+        assert!(matches!(open.external, ExternalState::Conflict { .. }));
+        assert_eq!(store.list_snapshots()[0].text, "my base");
+        let copy = dir.path().join("copy.md");
+        open.save_to(&copy, &store).unwrap();
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "my base");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "peer");
+        assert!(store.list_snapshots().is_empty());
     }
 
     fn wait_for(store: &RecoveryStore, key: &str, expect: &str) -> bool {
@@ -1167,5 +1363,201 @@ mod tests {
             open.source.line_starts,
             liltmd_core::text::line_starts(&open.source.mirror)
         );
+    }
+
+    fn large_markdown(target: usize) -> String {
+        let mut text = "alpha\nβeta\n".to_string();
+        while text.len() <= target {
+            text.push_str("## Section\n\nParagraph with **bold** and *italic*.\n\n");
+        }
+        text
+    }
+
+    fn loaded_large(path: &Path, text: &str) -> OpenDoc {
+        std::fs::write(path, text).unwrap();
+        OpenDoc::from_loaded(path, files::load_file(path).unwrap())
+    }
+
+    #[test]
+    fn stopped_parse_worker_does_not_leave_large_file_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = large_markdown(SYNC_PARSE_LIMIT);
+        let mut open = loaded_large(&dir.path().join("large.md"), &text);
+        let mut service = ParseService::start();
+        open.refresh_parse(&service);
+        service.shutdown.store(true, Ordering::Relaxed);
+        service.forget(open.doc.id);
+        service.handle.take().unwrap().join().unwrap();
+        open.refresh_parse(&service);
+        assert!(!open.parse_pending);
+        assert!(open.parsed_is_current());
+        assert_eq!(open.parsed_text.as_str(), text);
+    }
+
+    #[test]
+    fn large_file_open_defers_initial_parse_and_stats_to_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.md");
+        let text = large_markdown(SYNC_PARSE_LIMIT);
+        let mut open = loaded_large(&path, &text);
+        assert!(open.initial_parse_pending());
+        assert!(!open.parsed_is_current());
+        assert!(!open.parse_pending);
+        assert!(open.parsed.blocks.is_empty());
+        assert_eq!(open.stats, DocStats::default());
+        assert!(open.parsed_text.is_empty());
+        assert_eq!(open.source.mirror, text);
+        assert_eq!(open.source.mirror_rev, open.doc.revision());
+
+        let service = ParseService::start();
+        open.refresh_parse(&service);
+        assert!(open.parse_pending);
+        assert_eq!(open.parse_requested_rev, open.doc.revision());
+        let started = open.parse_started;
+        open.refresh_parse(&service);
+        assert_eq!(open.parse_started, started);
+
+        let result = service.receive_parse();
+        assert_eq!(result.revision, open.doc.revision());
+        assert!(open.accept_parse(result));
+        assert!(!open.initial_parse_pending());
+        assert!(open.parsed_is_current());
+        assert!(!open.parse_pending);
+        assert_eq!(*open.parsed, parse_markdown(&text));
+        assert_eq!(open.stats, doc_stats(&text));
+        assert_eq!(open.parsed_text.as_str(), text.as_str());
+    }
+
+    #[test]
+    fn small_file_open_parses_synchronously() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("small.md");
+        let text = "# Small\n\nBody";
+        let mut open = loaded_large(&path, text);
+        assert!(open.parsed_is_current());
+        assert!(!open.initial_parse_pending());
+        assert!(!open.parse_pending);
+        assert_eq!(*open.parsed, parse_markdown(text));
+        assert_eq!(open.stats, doc_stats(text));
+        assert_eq!(open.parsed_text.as_str(), text);
+        assert_eq!(open.source.mirror, text);
+        let service = ParseService::start();
+        open.refresh_parse(&service);
+        assert!(!open.parse_pending);
+    }
+
+    #[test]
+    fn reload_large_file_parses_on_worker_and_replaces_source_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reload.md");
+        let mut open = loaded_large(&path, "small");
+        let large = large_markdown(SYNC_PARSE_LIMIT);
+        std::fs::write(&path, &large).unwrap();
+        let service = ParseService::start();
+        open.reload_from_disk(&service).unwrap();
+        assert!(open.parse_pending);
+        assert!(!open.parsed_is_current());
+        assert_eq!(open.source.mirror, large);
+        assert_eq!(open.source.mirror_rev, open.doc.revision());
+        let result = service.receive_parse();
+        assert_eq!(result.revision, open.doc.revision());
+        assert!(open.accept_parse(result));
+        assert!(open.parsed_is_current());
+        assert_eq!(*open.parsed, parse_markdown(&large));
+        assert_eq!(open.stats, doc_stats(&large));
+    }
+
+    #[test]
+    fn accept_parse_rejects_stale_and_mismatched_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stale.md");
+        let text = large_markdown(SYNC_PARSE_LIMIT);
+        let mut open = loaded_large(&path, &text);
+        let service = ParseService::start();
+        open.refresh_parse(&service);
+        let first_rev = open.doc.revision();
+        let edit = Transaction::new("edit").edit(liltmd_core::TextEdit::insert(0, "x"));
+        open.doc.apply(edit).unwrap();
+        open.refresh_parse(&service);
+        let second_rev = open.doc.revision();
+        assert!(second_rev > first_rev);
+
+        let fake = |doc_id: u64, revision: u64, parsed: &str| ParseResult {
+            doc_id,
+            revision,
+            text: Arc::new(parsed.to_string()),
+            parsed: Arc::new(parse_markdown(parsed)),
+            stats: doc_stats(parsed),
+        };
+        assert!(!open.accept_parse(fake(open.doc.id, first_rev, "stale")));
+        assert!(open.initial_parse_pending());
+        assert!(open.parsed.blocks.is_empty());
+        assert!(!open.accept_parse(fake(open.doc.id.wrapping_add(1), second_rev, "wrong doc")));
+        assert!(open.initial_parse_pending());
+
+        let result = loop {
+            let result = service.receive_parse();
+            if result.revision == second_rev {
+                break result;
+            }
+        };
+        assert!(open.accept_parse(result));
+        assert!(open.parsed_is_current());
+        assert!(!open.accept_parse(fake(open.doc.id, second_rev, "duplicate")));
+        assert!(!open.accept_parse(fake(open.doc.id, second_rev + 1, "future")));
+        assert!(open.parsed_is_current());
+        let edited = open.doc.text();
+        assert_eq!(*open.parsed, parse_markdown(&edited));
+    }
+
+    #[test]
+    fn parse_service_rejects_older_queued_revisions_and_forgotten_docs() {
+        let service = ParseService::start();
+        service.enqueue(51, 5, ParseInput::Text("five".into()));
+        service.enqueue(51, 4, ParseInput::Text("four".into()));
+        service.enqueue(51, 5, ParseInput::Text("five again".into()));
+        assert_eq!(service.latest.lock().unwrap().get(&51).copied(), Some(5));
+        let stale = ParseRequest {
+            doc_id: 51,
+            revision: 5,
+            text: ParseInput::Text("five".into()),
+        };
+        assert!(!ParseService::is_stale(&service.latest, &stale));
+        service.forget(51);
+        assert_eq!(service.latest.lock().unwrap().get(&51).copied(), None);
+        assert!(ParseService::is_stale(&service.latest, &stale));
+    }
+
+    #[test]
+    fn visual_loading_state_blocks_editing_before_initial_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loading.md");
+        let text = large_markdown(SYNC_PARSE_LIMIT);
+        let mut open = loaded_large(&path, &text);
+        let service = ParseService::start();
+        open.refresh_parse(&service);
+        assert!(open.initial_parse_pending());
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let theme = crate::theme::Theme::new(crate::theme::ResolvedTheme::Light);
+        let typo = crate::theme::TypographySettings::default();
+        let mut sync = crate::sync::SyncState::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            events: vec![egui::Event::Text("x".into())],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::views::visual::show(
+                ui, &theme, &typo, &mut open, &mut sync, &service, true, false,
+            );
+        });
+        output.textures_delta.clear();
+        assert!(open.visual.view.active_edit.is_none());
+        assert!(open.initial_parse_pending());
+        assert_eq!(open.doc.len_bytes(), text.len());
     }
 }

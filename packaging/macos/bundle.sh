@@ -8,7 +8,7 @@
 #   bash packaging/macos/bundle.sh --no-dmg   # skip the .dmg (hdiutil not available / CI without it)
 #
 # Environment:
-#   LILTMD_VERSION           version string (default 0.3.0)
+#   LILTMD_VERSION           version string (default 0.4.0)
 #   CODESIGN_IDENTITY       "Developer ID Application: ..." for a real signature;
 #                           default is an ad-hoc signature (-) so the app runs locally.
 #                           For distribution, also notarize with:
@@ -16,11 +16,11 @@
 #
 # Outputs:
 #   dist/LiltMD.app
-#   dist/liltmd-0.3.0-macos-<arch>.zip
-#   dist/liltmd-0.3.0-macos-<arch>.dmg          (when hdiutil is available)
+#   dist/liltmd-0.4.0-macos-<arch>.zip
+#   dist/liltmd-0.4.0-macos-<arch>.dmg          (when hdiutil is available)
 set -euo pipefail
 
-VERSION="${LILTMD_VERSION:-0.3.0}"
+VERSION="${LILTMD_VERSION:-0.4.0}"
 APP_NAME="LiltMD"
 BIN_NAME="liltmd"
 BUNDLE_ID="dev.liltmd.LiltMD"
@@ -63,7 +63,14 @@ if [[ ! -f "${BIN_PATH}" ]]; then
   exit 1
 fi
 
-for required in "packaging/macos/Info.plist" "assets/icons/liltmd.icns"; do
+OFL_NOTICES=(
+  "assets/fonts/OFL-FiraSans.txt"
+  "assets/fonts/OFL-Geist.txt"
+  "assets/fonts/OFL-IBMPlexMono.txt"
+  "assets/fonts/OFL-SourceSans3.txt"
+  "assets/fonts/OFL-Spectral.txt"
+)
+for required in "packaging/macos/Info.plist" "assets/icons/liltmd.icns" "LICENSE" "README.md" "docs/DEPENDENCIES.md" "${OFL_NOTICES[@]}"; do
   if [[ ! -f "${required}" ]]; then
     echo "error: required file '${required}' is missing." >&2
     exit 1
@@ -100,14 +107,17 @@ if [[ -x /usr/libexec/PlistBuddy ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${CONTENTS_DIR}/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "${CONTENTS_DIR}/Info.plist"
 else
-  sed -i.bak -e "s|<string>0\.2\.0</string>|<string>${VERSION}</string>|g" "${CONTENTS_DIR}/Info.plist"
+  sed -i.bak -E -e "s|<string>[0-9]+\.[0-9]+\.[0-9]+</string>|<string>${VERSION}</string>|g" "${CONTENTS_DIR}/Info.plist"
   rm -f "${CONTENTS_DIR}/Info.plist.bak"
 fi
 
 for doc in "README.md" "LICENSE"; do
-  if [[ -f "${doc}" ]]; then
-    cp "${doc}" "${APP_RESOURCES}/${doc}"
-  fi
+  cp "${doc}" "${APP_RESOURCES}/${doc}"
+done
+mkdir -p "${APP_RESOURCES}/docs" "${APP_RESOURCES}/assets/fonts"
+cp "docs/DEPENDENCIES.md" "${APP_RESOURCES}/docs/DEPENDENCIES.md"
+for notice in "${OFL_NOTICES[@]}"; do
+  cp "${notice}" "${APP_RESOURCES}/assets/fonts/$(basename "${notice}")"
 done
 
 if command -v plutil >/dev/null 2>&1; then

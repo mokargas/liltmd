@@ -72,6 +72,8 @@ pub struct BlockHeightEntry {
     pub wrap_bits: u32,
     pub size_bits: u32,
     pub dark: bool,
+    /// Non-zero for virtual-chunk height entries, keyed by mirror revision.
+    pub chunk_rev: u64,
     pub line_heights: Vec<f32>,
 }
 
@@ -256,6 +258,20 @@ fn source_style_key(theme: &Theme, size: f32) -> u64 {
         buf.extend_from_slice(&[c.r(), c.g(), c.b()]);
     }
     liltmd_core::text::fnv1a64(&buf)
+}
+
+fn fnv_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+fn source_slice_hash(slice_start: usize, style_key: u64, text: &str) -> u64 {
+    let hash = fnv_update(0xcbf2_9ce4_8422_2325, &(slice_start as u64).to_le_bytes());
+    let hash = fnv_update(hash, &style_key.to_le_bytes());
+    fnv_update(hash, text.as_bytes())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -597,29 +613,22 @@ pub fn build_markdown_job_range(
             }
             let clipped_start = bstart.max(range.start);
             let clipped_end = bend.min(range.end);
-            if let BlockKind::CodeBlock(cb) = &block.kind {
-                if clipped_start != bstart || clipped_end != bend {
-                    let window = clipped_start..clipped_end;
-                    let mut runs = vec![Run {
-                        range: window.clone(),
-                        style: styles.base.clone(),
-                    }];
-                    if let Some(fence) = &cb.fence {
-                        set_range(&mut runs, fence.clone(), styles.marker.clone());
-                    }
-                    style_code(
-                        text,
-                        cb,
-                        code_cache,
-                        &mut runs,
-                        theme,
-                        typography.source_font_size,
-                        window,
-                    );
-                    all_runs.extend(runs);
-                    cursor = clipped_end;
-                    continue;
-                }
+            let partial = clipped_start != bstart || clipped_end != bend;
+            if partial
+                && (bend - bstart > SOURCE_CHUNK_BYTES
+                    || matches!(&block.kind, BlockKind::CodeBlock(_)))
+            {
+                let window = clipped_start..clipped_end;
+                let mut runs = vec![Run {
+                    range: window.clone(),
+                    style: styles.base.clone(),
+                }];
+                style_block_window(
+                    text, block, &window, &mut runs, theme, typography, code_cache, &styles,
+                );
+                all_runs.extend(runs);
+                cursor = clipped_end;
+                continue;
             }
             let entry = block_style_entry(
                 text,
@@ -947,6 +956,168 @@ fn style_nested_block(
     let _ = p;
 }
 
+fn clipped_range(range: &Range<usize>, window: &Range<usize>) -> Option<Range<usize>> {
+    let start = range.start.max(window.start);
+    let end = range.end.min(window.end);
+    (start < end).then_some(start..end)
+}
+
+fn set_range_in_window(
+    runs: &mut Vec<Run>,
+    range: &Range<usize>,
+    window: &Range<usize>,
+    style: &RunStyle,
+) {
+    if let Some(range) = clipped_range(range, window) {
+        set_range(runs, range, style.clone());
+    }
+}
+
+fn style_inlines_in_window(
+    text: &str,
+    range: &Range<usize>,
+    window: &Range<usize>,
+    runs: &mut Vec<Run>,
+    styles: &InlineStyles<'_>,
+) {
+    if let Some(range) = clipped_range(range, window) {
+        style_inlines(text, &range, runs, styles);
+    }
+}
+
+/// Style a bounded window of a large block without parsing or collecting runs
+/// for the whole block. Markup crossing a chunk boundary is styled only for
+/// the visible side, trading exact boundary styling for bounded work.
+#[allow(clippy::too_many_arguments)]
+fn style_block_window(
+    text: &str,
+    block: &liltmd_core::markdown::Block,
+    window: &Range<usize>,
+    runs: &mut Vec<Run>,
+    theme: &Theme,
+    typography: &TypographySettings,
+    code_cache: &mut crate::rich::CodeCache,
+    styles: &SourceStyles,
+) {
+    let size = typography.source_font_size;
+    let inline = styles.inline();
+    match &block.kind {
+        BlockKind::Heading {
+            marker,
+            content,
+            closing,
+            ..
+        } => {
+            set_range_in_window(runs, marker, window, &styles.marker);
+            set_range_in_window(runs, content, window, &styles.heading);
+            if let Some(closing) = closing {
+                set_range_in_window(runs, closing, window, &styles.marker);
+            }
+            style_inlines_in_window(text, content, window, runs, &inline);
+        }
+        BlockKind::Paragraph { content } => {
+            style_inlines_in_window(text, content, window, runs, &inline);
+        }
+        BlockKind::CodeBlock(cb) => {
+            if let Some(fence) = &cb.fence {
+                set_range_in_window(runs, fence, window, &styles.marker);
+            }
+            style_code(text, cb, code_cache, runs, theme, size, window.clone());
+        }
+        BlockKind::MathBlock { content, fence } => {
+            set_range_in_window(runs, fence, window, &styles.marker);
+            set_range_in_window(runs, content, window, &styles.math);
+        }
+        BlockKind::FrontMatter(fm) => {
+            let first_line_end = text[fm.range.clone()]
+                .find('\n')
+                .map(|i| fm.range.start + i)
+                .unwrap_or(fm.range.end);
+            set_range_in_window(
+                runs,
+                &(fm.range.start..first_line_end),
+                window,
+                &styles.marker,
+            );
+            let last_line_start = text[fm.range.clone()]
+                .rfind('\n')
+                .map(|i| fm.range.start + i + 1)
+                .unwrap_or(fm.range.start);
+            set_range_in_window(
+                runs,
+                &(last_line_start..fm.range.end),
+                window,
+                &styles.marker,
+            );
+            for entry in &fm.entries {
+                set_range_in_window(runs, &entry.key_range, window, &styles.list_marker);
+                set_range_in_window(runs, &entry.value_range, window, &styles.muted);
+            }
+        }
+        BlockKind::Table(table) => {
+            set_range_in_window(runs, &table.delimiter, window, &styles.marker);
+            for row in std::iter::once(&table.header).chain(table.rows.iter()) {
+                if let Some(range) = clipped_range(&row.range, window) {
+                    style_table_row_pipes(text, &range, runs, &styles.marker);
+                }
+                for cell in &row.cells {
+                    style_inlines_in_window(text, &cell.content, window, runs, &inline);
+                }
+            }
+        }
+        BlockKind::BlockQuote { children } => {
+            if let Some(range) = clipped_range(&block.range, window) {
+                style_quote_markers(text, &range, runs, &styles.quote_marker);
+            }
+            for child in children {
+                if child.range.end > window.start && child.range.start < window.end {
+                    style_block_window(
+                        text, child, window, runs, theme, typography, code_cache, styles,
+                    );
+                }
+            }
+        }
+        BlockKind::List(list) => {
+            for item in &list.items {
+                set_range_in_window(runs, &item.marker, window, &styles.list_marker);
+                for child in &item.children {
+                    if child.range.end > window.start && child.range.start < window.end {
+                        style_block_window(
+                            text, child, window, runs, theme, typography, code_cache, styles,
+                        );
+                    }
+                }
+            }
+        }
+        BlockKind::FootnoteDef {
+            marker, children, ..
+        } => {
+            set_range_in_window(runs, marker, window, &styles.list_marker);
+            for child in children {
+                if child.range.end > window.start && child.range.start < window.end {
+                    style_block_window(
+                        text, child, window, runs, theme, typography, code_cache, styles,
+                    );
+                }
+            }
+        }
+        BlockKind::ThematicBreak => {
+            set_range_in_window(runs, &block.range, window, &styles.muted);
+        }
+        BlockKind::HtmlBlock { content } => {
+            set_range_in_window(
+                runs,
+                content,
+                window,
+                &RunStyle::new(fonts::mono(), size, syntax_color(theme, TokenKind::Comment)),
+            );
+        }
+        BlockKind::Unknown { raw } => {
+            let _ = raw;
+        }
+    }
+}
+
 fn char_index_to_byte(s: &str, char_index: usize) -> usize {
     if char_index == 0 {
         return 0;
@@ -972,6 +1143,177 @@ fn byte_to_char_index(s: &str, byte: usize) -> usize {
 const WINDOWED_SOURCE_BYTES: usize = 96 * 1024;
 const WINDOWED_SOURCE_LINES: usize = 1200;
 const SOURCE_LINE_OVERSCAN: usize = 24;
+/// Maximum bytes laid out in one virtual source chunk. Chunks are split on
+/// UTF-8 boundaries (and never between CR and LF) regardless of newlines, so
+/// a single very long logical line is still laid out in bounded pieces.
+const SOURCE_CHUNK_BYTES: usize = 4 * 1024;
+/// Vertical overscan in pixels for selecting the visible virtual chunk window.
+const SOURCE_OVERSCAN_PX: f32 = 240.0;
+/// Upper bound on bytes in one painted source window. Normal wrapped windows
+/// stay well below this; it caps pathological wide/no-wrap virtual rows.
+const SOURCE_WINDOW_MAX_BYTES: usize = 32 * 1024;
+const SOURCE_CHUNK_CACHE_LIMIT: usize = 1024;
+
+fn line_byte_range(line_starts: &[usize], line: usize, text_len: usize) -> Range<usize> {
+    let start = line_starts
+        .get(line)
+        .copied()
+        .unwrap_or(text_len)
+        .min(text_len);
+    let end = line_starts
+        .get(line + 1)
+        .copied()
+        .unwrap_or(text_len)
+        .min(text_len)
+        .max(start);
+    start..end
+}
+
+/// Split one logical line into virtual chunks of at most `SOURCE_CHUNK_BYTES`
+/// bytes. Boundaries stay on UTF-8 character boundaries and never split CRLF;
+/// when a boundary lands mid-line we prefer the last whitespace in the final
+/// 64 bytes so words and markers stay intact where possible.
+fn split_line_chunks(text: &str, start: usize, end: usize) -> Vec<Range<usize>> {
+    let text_len = text.len();
+    let start = start.min(text_len);
+    let end = end.min(text_len).max(start);
+    if end <= start {
+        return Vec::new();
+    }
+    if end - start <= SOURCE_CHUNK_BYTES {
+        return std::iter::once(start..end).collect();
+    }
+    let bytes = text.as_bytes();
+    let mut chunks = Vec::with_capacity((end - start).div_ceil(SOURCE_CHUNK_BYTES) + 1);
+    let mut pos = start;
+    while pos < end {
+        let mut next = pos.saturating_add(SOURCE_CHUNK_BYTES).min(end);
+        if next < end {
+            next = liltmd_core::text::floor_char_boundary(text, next);
+            if next > pos + SOURCE_CHUNK_BYTES / 2 {
+                let search_from = next.saturating_sub(64).max(pos + 1);
+                if search_from < next
+                    && text.is_char_boundary(search_from)
+                    && text.is_char_boundary(next)
+                {
+                    if let Some(rel) = text[search_from..next].rfind([' ', '\t']) {
+                        let candidate = search_from + rel + 1;
+                        if candidate > pos && candidate <= next && text.is_char_boundary(candidate)
+                        {
+                            next = candidate;
+                        }
+                    }
+                }
+            }
+            if next > pos && next < end && bytes[next - 1] == b'\r' && bytes[next] == b'\n' {
+                next -= 1;
+            }
+            if next <= pos {
+                next = liltmd_core::text::ceil_char_boundary(text, pos + 1).min(end);
+            }
+            if next <= pos {
+                break;
+            }
+        }
+        chunks.push(pos..next);
+        pos = next;
+    }
+    chunks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chunk_cache_get(
+    cache: &BlockHeightCache,
+    range: &Range<usize>,
+    rev: u64,
+    style_key: u64,
+    wrap_bits: u32,
+    size_bits: u32,
+    dark: bool,
+) -> Option<f32> {
+    let key = (rev, range.start);
+    let entry = cache.get(&key)?;
+    if entry.chunk_rev == rev
+        && entry.block_len == range.end.saturating_sub(range.start)
+        && entry.style_key == style_key
+        && entry.wrap_bits == wrap_bits
+        && entry.size_bits == size_bits
+        && entry.dark == dark
+        && entry.line_heights.len() == 1
+    {
+        Some(entry.line_heights[0])
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_chunk_height(
+    cache: &mut BlockHeightCache,
+    range: &Range<usize>,
+    rev: u64,
+    style_key: u64,
+    wrap_bits: u32,
+    size_bits: u32,
+    dark: bool,
+    height: f32,
+) {
+    if cache.len() > SOURCE_CHUNK_CACHE_LIMIT {
+        cache.retain(|_, entry| entry.chunk_rev == 0 || entry.chunk_rev == rev);
+        if cache.len() > SOURCE_CHUNK_CACHE_LIMIT {
+            cache.retain(|_, entry| entry.chunk_rev == 0);
+        }
+    }
+    cache.insert(
+        (rev, range.start),
+        BlockHeightEntry {
+            block_len: range.end.saturating_sub(range.start),
+            style_key,
+            wrap_bits,
+            size_bits,
+            dark,
+            chunk_rev: rev,
+            line_heights: vec![height],
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cached_or_estimate_chunk_height(
+    cache: &mut BlockHeightCache,
+    text: &str,
+    range: &Range<usize>,
+    rev: u64,
+    style_key: u64,
+    wrap_bits: u32,
+    size_bits: u32,
+    dark: bool,
+    row_h: f32,
+    char_width: f32,
+    wrap_width: f32,
+    glyph_width: &mut dyn FnMut(char) -> f32,
+) -> f32 {
+    if let Some(height) = chunk_cache_get(cache, range, rev, style_key, wrap_bits, size_bits, dark)
+    {
+        return height;
+    }
+    let height = estimate_line_height(
+        &text[range.clone()],
+        row_h,
+        char_width,
+        wrap_width,
+        glyph_width,
+    );
+    let height = if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        row_h.max(1.0)
+    };
+    store_chunk_height(
+        cache, range, rev, style_key, wrap_bits, size_bits, dark, height,
+    );
+    height
+}
 
 fn use_windowed_source(doc: &OpenDoc) -> bool {
     doc.source.mirror.len() > WINDOWED_SOURCE_BYTES || doc.source.line_count > WINDOWED_SOURCE_LINES
@@ -1097,27 +1439,46 @@ fn ensure_line_metrics(
     doc.source.row_height = row_h;
     if use_windowed_source(doc) {
         let source = &mut doc.source;
+        source.block_heights.retain(|_, entry| entry.chunk_rev == 0);
         let font = FontId::new(styles.base.size, styles.base.family.clone());
         let mut heights = Vec::with_capacity(source.line_starts.len());
         ui.fonts_mut(|fonts| {
             let mut widths = std::collections::HashMap::new();
+            let mut glyph_width = |c: char| {
+                *widths
+                    .entry(c)
+                    .or_insert_with(|| fonts.glyph_width(&font, c))
+            };
             for (line, &start) in source.line_starts.iter().enumerate() {
                 let end = source
                     .line_starts
                     .get(line + 1)
                     .copied()
-                    .unwrap_or(source.mirror.len());
-                heights.push(estimate_line_height(
-                    &source.mirror[start..end],
-                    row_h,
-                    char_width,
-                    wrap_width,
-                    |c| {
-                        *widths
-                            .entry(c)
-                            .or_insert_with(|| fonts.glyph_width(&font, c))
-                    },
-                ));
+                    .unwrap_or(source.mirror.len())
+                    .min(source.mirror.len())
+                    .max(start.min(source.mirror.len()));
+                let start = start.min(source.mirror.len());
+                if wrap_width.is_finite() && end.saturating_sub(start) > SOURCE_CHUNK_BYTES {
+                    let mut height = 0.0f32;
+                    for range in split_line_chunks(&source.mirror, start, end) {
+                        height += estimate_line_height(
+                            &source.mirror[range],
+                            row_h,
+                            char_width,
+                            wrap_width,
+                            &mut glyph_width,
+                        );
+                    }
+                    heights.push(height);
+                } else {
+                    heights.push(estimate_line_height(
+                        &source.mirror[start..end],
+                        row_h,
+                        char_width,
+                        wrap_width,
+                        &mut glyph_width,
+                    ));
+                }
             }
         });
         let mut tops = Vec::with_capacity(heights.len() + 1);
@@ -1162,7 +1523,8 @@ fn ensure_line_metrics(
             .block_heights
             .get(&key)
             .filter(|e| {
-                e.block_len == block_len
+                e.chunk_rev == 0
+                    && e.block_len == block_len
                     && e.style_key == style_key
                     && e.wrap_bits == wrap_bits
                     && e.size_bits == size_bits
@@ -1199,6 +1561,7 @@ fn ensure_line_metrics(
                         wrap_bits,
                         size_bits,
                         dark,
+                        chunk_rev: 0,
                         line_heights: v.clone(),
                     },
                 );
@@ -1238,8 +1601,8 @@ fn ensure_line_metrics(
     source.heights_style_key = style_key;
 }
 
-fn update_line_heights(doc: &mut OpenDoc, first_line: usize, measured: &[f32], fallback: f32) {
-    if measured.is_empty() {
+fn apply_line_updates(doc: &mut OpenDoc, updates: &[(usize, f32)], fallback: f32) {
+    if updates.is_empty() {
         return;
     }
     let source = &mut doc.source;
@@ -1247,19 +1610,19 @@ fn update_line_heights(doc: &mut OpenDoc, first_line: usize, measured: &[f32], f
     if source.line_tops.len() != heights_len + 1 || heights_len == 0 {
         return;
     }
-    let start = first_line.min(heights_len);
-    let end = start.saturating_add(measured.len()).min(heights_len);
     let mut first_changed = None;
-    for idx in start..end {
-        let h = measured[idx - start];
+    for &(line, h) in updates {
+        if line >= heights_len {
+            continue;
+        }
         let h = if h.is_finite() && h > 0.0 {
             h
         } else {
             fallback
         };
-        if (source.line_heights[idx] - h).abs() > 0.01 {
-            source.line_heights[idx] = h;
-            first_changed.get_or_insert(idx);
+        if (source.line_heights[line] - h).abs() > 0.01 {
+            source.line_heights[line] = h;
+            first_changed = Some(first_changed.map_or(line, |first: usize| first.min(line)));
         }
     }
     let Some(first_changed) = first_changed else {
@@ -1272,8 +1635,22 @@ fn update_line_heights(doc: &mut OpenDoc, first_line: usize, measured: &[f32], f
     }
 }
 
+fn update_line_heights(doc: &mut OpenDoc, first_line: usize, measured: &[f32], fallback: f32) {
+    if measured.is_empty() {
+        return;
+    }
+    let heights_len = doc.source.line_heights.len();
+    let start = first_line.min(heights_len);
+    let end = start.saturating_add(measured.len()).min(heights_len);
+    let updates: Vec<(usize, f32)> = (start..end)
+        .map(|line| (line, measured[line - start]))
+        .collect();
+    apply_line_updates(doc, &updates, fallback);
+}
+
 /// Measure exact wrapped line heights for a bounded logical-line window and
-/// recompute only the affected suffix of `line_tops`.
+/// recompute only the affected suffix of `line_tops`. Long logical lines are
+/// measured in bounded virtual chunks instead of laying out the whole line.
 #[allow(clippy::too_many_arguments)]
 fn measure_line_window(
     ui: &Ui,
@@ -1291,35 +1668,139 @@ fn measure_line_window(
     }
     let first_line = first_line.min(line_count - 1);
     let last_line = last_line.min(line_count - 1).max(first_line);
-    let mirror_len = doc.source.mirror.len();
-    let slice_start = doc
-        .source
-        .line_starts
-        .get(first_line)
-        .copied()
-        .unwrap_or(mirror_len)
-        .min(mirror_len);
-    let slice_end = if last_line + 1 < line_count {
-        doc.source.line_starts[last_line + 1].min(mirror_len)
-    } else {
-        mirror_len
+    let styles = SourceStyles::new(theme, typography);
+    let (_, char_width) = base_cell_metrics(ui, &styles);
+    let font = FontId::new(styles.base.size, styles.base.family.clone());
+    let style_key = source_style_key(theme, typography.source_font_size);
+    let wrap_bits = wrap_width.to_bits();
+    let size_bits = typography.source_font_size.to_bits();
+    let dark = theme.is_dark();
+    let rev = doc.source.mirror_rev;
+    let mut line = first_line;
+    while line <= last_line {
+        let mirror_len = doc.source.mirror.len();
+        let line_range = line_byte_range(&doc.source.line_starts, line, mirror_len);
+        if line_range.end.saturating_sub(line_range.start) > SOURCE_CHUNK_BYTES
+            && !wrap_width.is_finite()
+        {
+            let prefix_end = line_range
+                .start
+                .saturating_add(SOURCE_CHUNK_BYTES)
+                .min(line_range.end);
+            let prefix_end = liltmd_core::text::floor_char_boundary(
+                &doc.source.mirror,
+                prefix_end.max(line_range.start),
+            );
+            let measured = if prefix_end > line_range.start {
+                let job = live_source_job(
+                    &doc.source.mirror,
+                    &doc.parsed_text,
+                    &doc.parsed,
+                    theme,
+                    typography,
+                    &mut doc.source.code_cache,
+                    &mut doc.source.style_cache,
+                    wrap_width,
+                    line_range.start..prefix_end,
+                );
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                line_heights_from_galley(&galley, 1, row_h)
+            } else {
+                vec![row_h]
+            };
+            apply_line_updates(doc, &[(line, measured[0])], row_h);
+            line += 1;
+            continue;
+        }
+        if line_range.end.saturating_sub(line_range.start) > SOURCE_CHUNK_BYTES {
+            let chunks = build_chunks_for_lines(
+                ui,
+                &font,
+                &doc.source.mirror,
+                &doc.source.line_starts,
+                &doc.source.line_tops,
+                &doc.source.line_heights,
+                line,
+                line,
+                rev,
+                style_key,
+                wrap_bits,
+                size_bits,
+                dark,
+                row_h,
+                char_width,
+                wrap_width,
+                &mut doc.source.block_heights,
+            );
+            if let Some(first) = chunks.first() {
+                let job = live_source_job(
+                    &doc.source.mirror,
+                    &doc.parsed_text,
+                    &doc.parsed,
+                    theme,
+                    typography,
+                    &mut doc.source.code_cache,
+                    &mut doc.source.style_cache,
+                    wrap_width,
+                    first.range.clone(),
+                );
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                let measured = line_heights_from_galley(&galley, 1, row_h);
+                let height = measured[0];
+                store_chunk_height(
+                    &mut doc.source.block_heights,
+                    &first.range,
+                    rev,
+                    style_key,
+                    wrap_bits,
+                    size_bits,
+                    dark,
+                    height,
+                );
+                let total: f32 = chunks
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, chunk)| if idx == 0 { height } else { chunk.height })
+                    .sum();
+                apply_line_updates(doc, &[(line, total)], row_h);
+            }
+            line += 1;
+            continue;
+        }
+        let group_first = line;
+        let slice_start = line_range.start;
+        let mut group_last = line;
+        let mut slice_end = line_range.end;
+        while group_last < last_line {
+            let next = group_last + 1;
+            let next_range = line_byte_range(&doc.source.line_starts, next, mirror_len);
+            if next_range.end.saturating_sub(slice_start) > SOURCE_CHUNK_BYTES {
+                break;
+            }
+            group_last = next;
+            slice_end = next_range.end;
+        }
+        let expected_lines = group_last - group_first + 1;
+        let measured = if slice_end > slice_start {
+            let job = live_source_job(
+                &doc.source.mirror,
+                &doc.parsed_text,
+                &doc.parsed,
+                theme,
+                typography,
+                &mut doc.source.code_cache,
+                &mut doc.source.style_cache,
+                wrap_width,
+                slice_start..slice_end,
+            );
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            line_heights_from_galley(&galley, expected_lines, row_h)
+        } else {
+            vec![row_h; expected_lines]
+        };
+        update_line_heights(doc, group_first, &measured, row_h);
+        line = group_last + 1;
     }
-    .max(slice_start);
-    let expected_lines = last_line - first_line + 1;
-    let job = live_source_job(
-        &doc.source.mirror,
-        &doc.parsed_text,
-        &doc.parsed,
-        theme,
-        typography,
-        &mut doc.source.code_cache,
-        &mut doc.source.style_cache,
-        wrap_width,
-        slice_start..slice_end,
-    );
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let measured = line_heights_from_galley(&galley, expected_lines, row_h);
-    update_line_heights(doc, first_line, &measured, row_h);
 }
 
 fn line_at_y(tops: &[f32], y: f32) -> usize {
@@ -1988,6 +2469,164 @@ fn paint_caret_row(painter: &egui::Painter, theme: &Theme, text_x: f32, width: f
     );
 }
 
+#[derive(Clone, Debug)]
+struct WindowChunk {
+    range: Range<usize>,
+    line: usize,
+    top: f32,
+    height: f32,
+    whole_line: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_chunks_for_lines(
+    ui: &Ui,
+    font: &FontId,
+    text: &str,
+    line_starts: &[usize],
+    line_tops: &[f32],
+    line_heights: &[f32],
+    first_line: usize,
+    last_line: usize,
+    rev: u64,
+    style_key: u64,
+    wrap_bits: u32,
+    size_bits: u32,
+    dark: bool,
+    row_h: f32,
+    char_width: f32,
+    wrap_width: f32,
+    cache: &mut BlockHeightCache,
+) -> Vec<WindowChunk> {
+    let mut chunks = Vec::new();
+    let text_len = text.len();
+    ui.fonts_mut(|fonts| {
+        let mut widths = std::collections::HashMap::new();
+        let mut glyph_width = |c: char| {
+            *widths
+                .entry(c)
+                .or_insert_with(|| fonts.glyph_width(font, c))
+        };
+        for line in first_line..=last_line {
+            let range = line_byte_range(line_starts, line, text_len);
+            if range.is_empty() {
+                continue;
+            }
+            let line_top = line_tops.get(line).copied().unwrap_or(0.0);
+            let line_height = line_heights.get(line).copied().unwrap_or(row_h);
+            let ranges = split_line_chunks(text, range.start, range.end);
+            if ranges.len() == 1 {
+                chunks.push(WindowChunk {
+                    range: ranges[0].clone(),
+                    line,
+                    top: line_top,
+                    height: line_height,
+                    whole_line: true,
+                });
+            } else {
+                let mut top = line_top;
+                for range in ranges {
+                    let height = cached_or_estimate_chunk_height(
+                        cache,
+                        text,
+                        &range,
+                        rev,
+                        style_key,
+                        wrap_bits,
+                        size_bits,
+                        dark,
+                        row_h,
+                        char_width,
+                        wrap_width,
+                        &mut glyph_width,
+                    );
+                    chunks.push(WindowChunk {
+                        range,
+                        line,
+                        top,
+                        height,
+                        whole_line: false,
+                    });
+                    top += height;
+                }
+            }
+        }
+    });
+    chunks
+}
+
+fn select_chunk_window(
+    chunks: &[WindowChunk],
+    sel_top: f32,
+    sel_bottom: f32,
+) -> Option<(usize, usize)> {
+    if chunks.is_empty() {
+        return None;
+    }
+    let mut first = None;
+    let mut last = None;
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if chunk.range.is_empty() {
+            continue;
+        }
+        let bottom = chunk.top + chunk.height.max(1.0);
+        if bottom >= sel_top && chunk.top <= sel_bottom {
+            if first.is_none() {
+                first = Some(idx);
+            }
+            last = Some(idx);
+        }
+    }
+    if first.is_none() {
+        let center = (sel_top + sel_bottom) * 0.5;
+        let mut best = 0usize;
+        let mut best_distance = f32::INFINITY;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            if chunk.range.is_empty() {
+                continue;
+            }
+            let chunk_center = chunk.top + chunk.height.max(1.0) * 0.5;
+            let distance = (chunk_center - center).abs();
+            if distance < best_distance {
+                best_distance = distance;
+                best = idx;
+            }
+        }
+        first = Some(best);
+        last = Some(best);
+    }
+    let mut first = first?;
+    let mut last = last?;
+    let mut bytes: usize = chunks[first..=last]
+        .iter()
+        .map(|chunk| chunk.range.end.saturating_sub(chunk.range.start))
+        .sum();
+    let center = (sel_top + sel_bottom) * 0.5;
+    while bytes > SOURCE_WINDOW_MAX_BYTES && first < last {
+        let first_dist = (chunks[first].top - center).abs();
+        let last_bottom = chunks[last].top + chunks[last].height;
+        let last_dist = (last_bottom - center).abs();
+        if first_dist > last_dist {
+            bytes = bytes.saturating_sub(
+                chunks[first]
+                    .range
+                    .end
+                    .saturating_sub(chunks[first].range.start),
+            );
+            first += 1;
+        } else {
+            bytes = bytes.saturating_sub(
+                chunks[last]
+                    .range
+                    .end
+                    .saturating_sub(chunks[last].range.start),
+            );
+            last -= 1;
+        }
+    }
+    Some((first, last))
+}
+
 struct WindowOutcome {
     galley: Arc<egui::Galley>,
     galley_pos: Pos2,
@@ -1995,8 +2634,7 @@ struct WindowOutcome {
     slice_end: usize,
     content_viewport: Rect,
     slice_top_content: f32,
-    first_line: usize,
-    measured_heights: Vec<f32>,
+    line_updates: Vec<(usize, f32)>,
 }
 
 fn move_selection_cursor(
@@ -2062,7 +2700,6 @@ fn handle_window_events(
                     cursor = clamp_to_char(&doc.source.mirror, s + inserted.len());
                     selection = None;
                     edited = true;
-                    break;
                 }
             }
             egui::Event::Copy => {
@@ -2079,7 +2716,6 @@ fn handle_window_events(
                         cursor = clamp_to_char(&doc.source.mirror, s);
                         selection = None;
                         edited = true;
-                        break;
                     }
                 }
             }
@@ -2094,7 +2730,6 @@ fn handle_window_events(
                     cursor = clamp_to_char(&doc.source.mirror, s + inserted.len());
                     selection = None;
                     edited = true;
-                    break;
                 }
             }
             egui::Event::Ime(egui::ImeEvent::Commit(inserted)) => {
@@ -2108,7 +2743,6 @@ fn handle_window_events(
                     cursor = clamp_to_char(&doc.source.mirror, s + inserted.len());
                     selection = None;
                     edited = true;
-                    break;
                 }
             }
             egui::Event::Ime(egui::ImeEvent::DeleteSurrounding {
@@ -2130,7 +2764,6 @@ fn handle_window_events(
                         cursor = s;
                         selection = None;
                         edited = true;
-                        break;
                     }
                 }
             }
@@ -2170,9 +2803,22 @@ fn handle_window_events(
                                     cursor = clamp_to_char(&doc.source.mirror, s);
                                     selection = None;
                                     edited = true;
-                                    break;
                                 }
                             }
+                        }
+                        egui::Key::Home | egui::Key::End => {
+                            let target = if *key == egui::Key::Home {
+                                0
+                            } else {
+                                doc.source.mirror.len()
+                            };
+                            move_selection_cursor(
+                                &doc.source.mirror,
+                                &mut cursor,
+                                &mut selection,
+                                target,
+                                shift,
+                            );
                         }
                         _ => {}
                     }
@@ -2193,7 +2839,6 @@ fn handle_window_events(
                             cursor = clamp_to_char(&doc.source.mirror, s);
                             selection = None;
                             edited = true;
-                            break;
                         }
                     }
                     egui::Key::Delete => {
@@ -2210,7 +2855,6 @@ fn handle_window_events(
                             cursor = clamp_to_char(&doc.source.mirror, s);
                             selection = None;
                             edited = true;
-                            break;
                         }
                     }
                     egui::Key::Enter | egui::Key::Tab => {
@@ -2229,7 +2873,6 @@ fn handle_window_events(
                             cursor = clamp_to_char(&doc.source.mirror, s + inserted.len());
                             selection = None;
                             edited = true;
-                            break;
                         }
                     }
                     egui::Key::ArrowLeft => {
@@ -2272,10 +2915,13 @@ fn handle_window_events(
                     }
                     egui::Key::ArrowUp | egui::Key::ArrowDown => {
                         let dir = if *key == egui::Key::ArrowUp { -1 } else { 1 };
-                        let slice_ok = slice_start + old_slice_text.len()
-                            <= doc.source.mirror.len()
-                            && &doc.source.mirror[slice_start..slice_start + old_slice_text.len()]
-                                == old_slice_text;
+                        // After an edit the layout's byte offsets may split a UTF-8 character.
+                        let slice_ok = !edited
+                            && doc
+                                .source
+                                .mirror
+                                .get(slice_start..slice_start + old_slice_text.len())
+                                == Some(old_slice_text);
                         let mut new_cursor = None;
                         if slice_ok
                             && cursor >= slice_start
@@ -2307,28 +2953,18 @@ fn handle_window_events(
                     }
                     egui::Key::Home | egui::Key::End => {
                         let text = &doc.source.mirror;
-                        let target = if command {
-                            if *key == egui::Key::Home {
-                                0
-                            } else {
-                                text.len()
-                            }
+                        let line =
+                            line_of_offset(&doc.source.line_starts, clamp_to_char(text, cursor));
+                        let line_start = doc
+                            .source
+                            .line_starts
+                            .get(line)
+                            .copied()
+                            .unwrap_or(text.len());
+                        let target = if *key == egui::Key::Home {
+                            line_start
                         } else {
-                            let line = line_of_offset(
-                                &doc.source.line_starts,
-                                clamp_to_char(text, cursor),
-                            );
-                            let line_start = doc
-                                .source
-                                .line_starts
-                                .get(line)
-                                .copied()
-                                .unwrap_or(text.len());
-                            if *key == egui::Key::Home {
-                                line_start
-                            } else {
-                                line_content_end(text, line_start)
-                            }
+                            line_content_end(text, line_start)
                         };
                         move_selection_cursor(
                             &doc.source.mirror,
@@ -2397,6 +3033,14 @@ fn show_windowed(
     } else {
         line_height
     };
+    let styles = SourceStyles::new(theme, typography);
+    let (_, char_width) = base_cell_metrics(ui, &styles);
+    let mono_font = FontId::new(styles.base.size, styles.base.family.clone());
+    let style_key = source_style_key(theme, typography.source_font_size);
+    let wrap_bits = wrap_width.to_bits();
+    let size_bits = typography.source_font_size.to_bits();
+    let dark_key = theme.is_dark();
+    let mirror_rev = doc.source.mirror_rev;
 
     let mut applied_target = false;
     let mut target_offset: Option<f32> = None;
@@ -2423,15 +3067,52 @@ fn show_windowed(
                 clamp_to_char(&doc.source.mirror, target_byte.min(doc.source.mirror.len()));
             let line_count = doc.source.line_starts.len().max(1);
             let line = line_of_offset(&doc.source.line_starts, target_byte).min(line_count - 1);
-            // The margin exposes the previous line, so its overscan must also
-            // be measured before we position the destination.
-            let first_line = line.saturating_sub(SOURCE_LINE_OVERSCAN + 1);
-            let last_line = (line + SOURCE_LINE_OVERSCAN).min(line_count - 1);
-            measure_line_window(
-                ui, theme, typography, doc, wrap_width, first_line, last_line, row_h,
-            );
-            let top = doc.source.line_tops.get(line).copied().unwrap_or(0.0);
-            target_offset = Some((18.0 + top - 10.0).max(0.0));
+            let mirror_len = doc.source.mirror.len();
+            let line_range = line_byte_range(&doc.source.line_starts, line, mirror_len);
+            if line_range.end.saturating_sub(line_range.start) > SOURCE_CHUNK_BYTES
+                && !wrap_width.is_finite()
+            {
+                let top = doc.source.line_tops.get(line).copied().unwrap_or(0.0);
+                target_offset = Some((18.0 + top - 10.0).max(0.0));
+            } else if line_range.end.saturating_sub(line_range.start) > SOURCE_CHUNK_BYTES {
+                let chunks = build_chunks_for_lines(
+                    ui,
+                    &mono_font,
+                    &doc.source.mirror,
+                    &doc.source.line_starts,
+                    &doc.source.line_tops,
+                    &doc.source.line_heights,
+                    line,
+                    line,
+                    mirror_rev,
+                    style_key,
+                    wrap_bits,
+                    size_bits,
+                    dark_key,
+                    row_h,
+                    char_width,
+                    wrap_width,
+                    &mut doc.source.block_heights,
+                );
+                let mut top = doc.source.line_tops.get(line).copied().unwrap_or(0.0);
+                for chunk in &chunks {
+                    if target_byte < chunk.range.end {
+                        break;
+                    }
+                    top += chunk.height;
+                }
+                target_offset = Some((18.0 + top - 10.0).max(0.0));
+            } else {
+                // The margin exposes the previous line, so its overscan must also
+                // be measured before we position the destination.
+                let first_line = line.saturating_sub(SOURCE_LINE_OVERSCAN + 1);
+                let last_line = (line + SOURCE_LINE_OVERSCAN).min(line_count - 1);
+                measure_line_window(
+                    ui, theme, typography, doc, wrap_width, first_line, last_line, row_h,
+                );
+                let top = doc.source.line_tops.get(line).copied().unwrap_or(0.0);
+                target_offset = Some((18.0 + top - 10.0).max(0.0));
+            }
             applied_target = true;
         }
     }
@@ -2453,8 +3134,6 @@ fn show_windowed(
         None
     };
     let editor_id = egui::Id::new(("source-editor", doc.doc.id));
-    let dark_key = theme.is_dark();
-    let size_bits = typography.source_font_size.to_bits();
     let parsed_rev_key = doc.parsed_rev;
 
     let output = scroll.show_viewport(ui, |ui, content_viewport| {
@@ -2465,22 +3144,112 @@ fn show_windowed(
         let line_tops = &doc.source.line_tops;
         let top_y_text = (content_viewport.min.y - 18.0).max(0.0);
         let bottom_y_text = (content_viewport.max.y - 18.0).max(0.0);
-        let (first_line, last_line) =
-            window_line_range(line_tops, top_y_text, bottom_y_text, SOURCE_LINE_OVERSCAN);
-        let slice_start = line_starts
-            .get(first_line)
-            .copied()
-            .unwrap_or(mirror.len())
-            .min(mirror.len());
-        let slice_end = if last_line + 1 < line_starts.len() {
-            line_starts[last_line + 1].min(mirror.len())
+        let sel_top = (top_y_text - SOURCE_OVERSCAN_PX).max(0.0);
+        let sel_bottom = bottom_y_text + SOURCE_OVERSCAN_PX;
+        let line_count = line_starts.len().max(1);
+        let rough_first = line_at_y(line_tops, sel_top).min(line_count - 1);
+        let rough_last = line_at_y(line_tops, sel_bottom).min(line_count - 1);
+        let mut chunks = Vec::new();
+        let (sel_first, sel_last) = if wrap_width.is_finite() {
+            chunks = build_chunks_for_lines(
+                ui,
+                &mono_font,
+                mirror,
+                line_starts,
+                line_tops,
+                &doc.source.line_heights,
+                rough_first,
+                rough_last,
+                mirror_rev,
+                style_key,
+                wrap_bits,
+                size_bits,
+                dark_key,
+                row_h,
+                char_width,
+                wrap_width,
+                &mut doc.source.block_heights,
+            );
+            if chunks.is_empty() {
+                let start = line_starts
+                    .get(rough_first)
+                    .copied()
+                    .unwrap_or(mirror.len())
+                    .min(mirror.len());
+                let top = line_tops.get(rough_first).copied().unwrap_or(0.0);
+                chunks.push(WindowChunk {
+                    range: start..start,
+                    line: rough_first,
+                    top,
+                    height: row_h,
+                    whole_line: true,
+                });
+            }
+            select_chunk_window(&chunks, sel_top, sel_bottom).unwrap_or((0, 0))
         } else {
-            mirror.len()
-        }
-        .max(slice_start);
+            let start = line_starts
+                .get(rough_first)
+                .copied()
+                .unwrap_or(mirror.len())
+                .min(mirror.len());
+            let mut end = if rough_last + 1 < line_starts.len() {
+                line_starts[rough_last + 1].min(mirror.len())
+            } else {
+                mirror.len()
+            }
+            .max(start);
+            let cap = if rough_first == rough_last {
+                SOURCE_CHUNK_BYTES
+            } else {
+                SOURCE_WINDOW_MAX_BYTES
+            };
+            if end.saturating_sub(start) > cap {
+                let mut capped = liltmd_core::text::floor_char_boundary(
+                    mirror,
+                    start.saturating_add(cap).min(mirror.len()),
+                );
+                if capped > start
+                    && capped < end
+                    && mirror.as_bytes()[capped - 1] == b'\r'
+                    && mirror.as_bytes()[capped] == b'\n'
+                {
+                    capped -= 1;
+                }
+                end = capped.max(start);
+            }
+            for line in rough_first..=rough_last {
+                let line_range = line_byte_range(line_starts, line, mirror.len());
+                let clip_start = line_range.start.max(start);
+                let clip_end = line_range.end.min(end);
+                if clip_start < clip_end {
+                    chunks.push(WindowChunk {
+                        range: clip_start..clip_end,
+                        line,
+                        top: line_tops.get(line).copied().unwrap_or(0.0),
+                        height: doc.source.line_heights.get(line).copied().unwrap_or(row_h),
+                        whole_line: clip_start == line_range.start && clip_end == line_range.end,
+                    });
+                }
+                if line_range.end >= end || line_range.end >= mirror.len() {
+                    break;
+                }
+            }
+            if chunks.is_empty() {
+                let top = line_tops.get(rough_first).copied().unwrap_or(0.0);
+                chunks.push(WindowChunk {
+                    range: start..start,
+                    line: rough_first,
+                    top,
+                    height: row_h,
+                    whole_line: true,
+                });
+            }
+            (0, chunks.len() - 1)
+        };
+        let slice_start = chunks[sel_first].range.start;
+        let slice_end = chunks[sel_last].range.end.max(slice_start);
         let slice_text = &mirror[slice_start..slice_end];
-        let text_hash = liltmd_core::text::fnv1a64(slice_text.as_bytes());
-        let wrap_bits = wrap_width.to_bits();
+        let text_hash = source_slice_hash(slice_start, style_key, slice_text);
         let cached = doc.source.galley_cache.as_ref().filter(|c| {
             c.text_hash == text_hash
                 && c.wrap_bits == wrap_bits
@@ -2521,9 +3290,75 @@ fn show_windowed(
             active_search,
             theme,
         );
-        let measured_heights = line_heights_from_galley(&galley, last_line - first_line + 1, row_h);
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        let mut group_start = sel_first;
+        for idx in sel_first..=sel_last {
+            let ends_newline = mirror[chunks[idx].range.clone()].ends_with('\n');
+            if ends_newline || idx == sel_last {
+                groups.push((group_start, idx));
+                group_start = idx + 1;
+            }
+        }
+        let measured_heights = if groups.is_empty() {
+            Vec::new()
+        } else {
+            line_heights_from_galley(&galley, groups.len(), row_h)
+        };
+        let mut segments: Vec<(usize, f32, f32, bool)> = Vec::with_capacity(groups.len());
+        let mut line_updates: Vec<(usize, f32)> = Vec::new();
+        let mut segment_top = 0.0f32;
+        for (gi, &(first_idx, last_idx)) in groups.iter().enumerate() {
+            let height = measured_heights.get(gi).copied().unwrap_or(row_h);
+            let line = chunks[first_idx].line;
+            let paints_number =
+                chunks[first_idx].range.start == line_starts.get(line).copied().unwrap_or(0);
+            segments.push((line, segment_top, height, paints_number));
+            segment_top += height;
+            if first_idx == last_idx && chunks[first_idx].whole_line {
+                line_updates.push((line, height));
+            } else {
+                let count = last_idx - first_idx + 1;
+                let old_sum: f32 = chunks[first_idx..=last_idx]
+                    .iter()
+                    .map(|chunk| chunk.height.max(0.0))
+                    .sum();
+                let factor = if old_sum > 0.0 {
+                    height / old_sum
+                } else {
+                    height / count as f32
+                };
+                let mut remaining = height.max(0.01);
+                for (offset, chunk) in chunks[first_idx..=last_idx].iter_mut().enumerate() {
+                    let is_last = offset + first_idx == last_idx;
+                    let chunk_range = chunk.range.clone();
+                    let share = if is_last {
+                        remaining.max(0.01)
+                    } else {
+                        (chunk.height.max(0.0) * factor).clamp(0.01, remaining.max(0.01))
+                    };
+                    remaining = (remaining - share).max(0.0);
+                    chunk.height = share;
+                    store_chunk_height(
+                        &mut doc.source.block_heights,
+                        &chunk_range,
+                        mirror_rev,
+                        style_key,
+                        wrap_bits,
+                        size_bits,
+                        dark_key,
+                        share,
+                    );
+                }
+                let total: f32 = chunks
+                    .iter()
+                    .filter(|chunk| chunk.line == line)
+                    .map(|chunk| chunk.height)
+                    .sum();
+                line_updates.push((line, total));
+            }
+        }
 
-        let slice_top_content = 18.0 + line_tops.get(first_line).copied().unwrap_or(0.0);
+        let slice_top_content = 18.0 + chunks[sel_first].top;
         let content_origin = ui.max_rect().min;
         let galley_pos = Pos2::new(
             content_origin.x + left_margin + gutter_w + 6.0,
@@ -2579,17 +3414,14 @@ fn show_windowed(
             let number_color = p.text_tertiary;
             let current_color = p.accent_text;
             let font = FontId::new(size - 2.5, fonts::mono());
-            let mut line_y = 0.0f32;
-            for line in first_line..=last_line {
-                let y = galley_pos.y + line_y;
-                let h = measured_heights
-                    .get(line - first_line)
-                    .copied()
-                    .unwrap_or(line_height);
+            for &(line, seg_top, h, paints_number) in &segments {
+                if !paints_number {
+                    continue;
+                }
+                let y = galley_pos.y + seg_top;
                 if y + h < content_viewport.min.y + content_origin.y
                     || y > content_viewport.max.y + content_origin.y
                 {
-                    line_y += h;
                     continue;
                 }
                 let active = line == cursor_line && focused_now;
@@ -2604,7 +3436,6 @@ fn show_windowed(
                     galley_num,
                     number_color,
                 );
-                line_y += h;
             }
         }
 
@@ -2651,22 +3482,21 @@ fn show_windowed(
             slice_end,
             content_viewport,
             slice_top_content,
-            first_line,
-            measured_heights,
+            line_updates,
         }
     });
 
     let outcome = output.inner;
     let viewport = output.inner_rect;
     let offset = output.state.offset();
-    update_line_heights(doc, outcome.first_line, &outcome.measured_heights, row_h);
+    apply_line_updates(doc, &outcome.line_updates, row_h);
 
     let slice_start = outcome.slice_start.min(doc.source.mirror.len());
     let slice_end = outcome
         .slice_end
         .min(doc.source.mirror.len())
         .max(slice_start);
-    let old_slice_text = doc.source.mirror[slice_start..slice_end].to_string();
+    let old_slice_text = &doc.source.mirror[slice_start..slice_end];
     let top_local_y = (outcome.content_viewport.min.y - outcome.slice_top_content).max(0.0);
     let top_char = outcome
         .galley
@@ -2674,7 +3504,7 @@ fn show_windowed(
         .index
         .0;
     let top_byte =
-        (slice_start + char_index_to_byte(&old_slice_text, top_char)).min(doc.source.mirror.len());
+        (slice_start + char_index_to_byte(old_slice_text, top_char)).min(doc.source.mirror.len());
     let top_byte = clamp_to_char(&doc.source.mirror, top_byte);
 
     let mut structure_changed = false;
@@ -2695,7 +3525,7 @@ fn show_windowed(
                 parse_service,
                 &outcome.galley,
                 slice_start,
-                &old_slice_text,
+                &outcome.galley.job.text,
                 &events,
                 viewport.height(),
             );
@@ -3000,6 +3830,139 @@ mod tests {
             assert_eq!(doc.source.mirror, "Z");
             assert_eq!(doc.doc.text(), "Z");
             assert_eq!(doc.source.cursor, 1);
+        });
+    }
+
+    #[test]
+    fn window_events_apply_every_mixed_input_event_and_undo() {
+        egui::__run_test_ui(|ui| {
+            let theme = Theme::new(ResolvedTheme::Light);
+            let typo = TypographySettings::default();
+            let service = ParseService::start();
+            let original = "alpha";
+            let mut doc = OpenDoc::new_untitled(original);
+            let text = doc.source.mirror.clone();
+            let parsed = liltmd_core::parse_markdown(&text);
+            let mut cache = StyleCache::new();
+            let mut code = crate::rich::CodeCache::new();
+            let job = build_markdown_job_range(
+                &text,
+                Some(&parsed),
+                &theme,
+                &typo,
+                &mut code,
+                &mut cache,
+                500.0,
+                0..text.len(),
+            );
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            doc.source.cursor = original.len();
+            assert!(handle_window_events(
+                ui,
+                &mut doc,
+                &service,
+                &galley,
+                0,
+                &text,
+                &[
+                    egui::Event::Text("a".into()),
+                    egui::Event::Text("b".into()),
+                    key(egui::Key::Enter, egui::Modifiers::NONE),
+                    egui::Event::Text("é".into()),
+                    key(egui::Key::Backspace, egui::Modifiers::NONE),
+                    egui::Event::Text("?".into()),
+                ],
+                300.0,
+            ));
+            let expected = "alphaab\n?";
+            assert_eq!(doc.source.mirror, expected);
+            assert_eq!(doc.doc.text(), expected);
+            assert_eq!(doc.source.cursor, expected.len());
+            assert_eq!(doc.source.selection, None);
+            while doc.doc.undo().is_some() {}
+            assert_eq!(doc.doc.text(), original);
+            while doc.doc.redo().is_some() {}
+            assert_eq!(doc.doc.text(), expected);
+            // The previous slice end now falls inside the inserted character.
+            let mut doc = OpenDoc::new_untitled(original);
+            doc.source.cursor = original.len() - 1;
+            handle_window_events(
+                ui,
+                &mut doc,
+                &service,
+                &galley,
+                0,
+                &text,
+                &[
+                    egui::Event::Text("é".into()),
+                    key(egui::Key::ArrowUp, egui::Modifiers::NONE),
+                ],
+                300.0,
+            );
+            assert_eq!(doc.doc.text(), "alphéa");
+        });
+    }
+
+    #[test]
+    fn window_events_command_home_end_jump_to_document_edges() {
+        egui::__run_test_ui(|ui| {
+            let theme = Theme::new(ResolvedTheme::Light);
+            let typo = TypographySettings::default();
+            let service = ParseService::start();
+            let mut doc = OpenDoc::new_untitled("alpha\nbeta\ngamma");
+            let text = doc.source.mirror.clone();
+            let parsed = liltmd_core::parse_markdown(&text);
+            let mut cache = StyleCache::new();
+            let mut code = crate::rich::CodeCache::new();
+            let job = build_markdown_job_range(
+                &text,
+                Some(&parsed),
+                &theme,
+                &typo,
+                &mut code,
+                &mut cache,
+                500.0,
+                0..text.len(),
+            );
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            doc.source.cursor = 5;
+            handle_window_events(
+                ui,
+                &mut doc,
+                &service,
+                &galley,
+                0,
+                &text,
+                &[key(egui::Key::End, egui::Modifiers::COMMAND)],
+                300.0,
+            );
+            assert_eq!(doc.source.cursor, text.len());
+            handle_window_events(
+                ui,
+                &mut doc,
+                &service,
+                &galley,
+                0,
+                &text,
+                &[key(egui::Key::Home, egui::Modifiers::COMMAND)],
+                300.0,
+            );
+            assert_eq!(doc.source.cursor, 0);
+            assert_eq!(doc.source.selection, None);
         });
     }
 
@@ -3502,5 +4465,528 @@ mod tests {
             assert!(async_doc.source.style_cache.is_empty());
             assert!(async_doc.source.code_cache.is_empty());
         });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_windowed_frame(
+        ctx: &egui::Context,
+        theme: &Theme,
+        typo: &TypographySettings,
+        doc: &mut OpenDoc,
+        sync: &mut SyncState,
+        service: &ParseService,
+        search: &SearchHighlights<'_>,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            show_windowed(ui, theme, typo, doc, sync, service, search);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn max_painted_text_len(out: &egui::FullOutput) -> usize {
+        out.shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().len()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn virtual_chunks_bound_utf8_crlf_and_cover_line() {
+        let mut text = "a".repeat(SOURCE_CHUNK_BYTES - 1);
+        text.push_str("\r\n");
+        text.push_str(&"é界🙂".repeat(500));
+        let chunks = split_line_chunks(&text, 0, text.len());
+        assert!(chunks.len() > 2);
+        let mut pos = 0usize;
+        for chunk in &chunks {
+            assert!(chunk.end - chunk.start <= SOURCE_CHUNK_BYTES);
+            assert!(text.is_char_boundary(chunk.start));
+            assert!(text.is_char_boundary(chunk.end));
+            assert_eq!(chunk.start, pos);
+            let bytes = text.as_bytes();
+            assert!(
+                !(chunk.end < bytes.len()
+                    && bytes[chunk.end] == b'\n'
+                    && bytes[chunk.end - 1] == b'\r'),
+                "chunk boundary split CRLF"
+            );
+            pos = chunk.end;
+        }
+        assert_eq!(pos, text.len());
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|chunk| text[chunk.clone()].to_string())
+                .collect::<String>(),
+            text
+        );
+    }
+
+    #[test]
+    fn single_long_line_layout_edits_and_navigation_stay_bounded() {
+        let lead = "word ".repeat(12_000);
+        let marker = "UNIQUEMARKER";
+        let mut text = String::new();
+        text.push_str(&lead);
+        text.push_str(marker);
+        text.push(' ');
+        text.push_str(&lead);
+        assert!(text.len() > 120_000);
+        let marker_byte = text.find(marker).unwrap();
+        let mut doc = OpenDoc::new_untitled(&text);
+        assert!(use_windowed_source(&doc));
+        doc.source.focus_requested = true;
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let service = ParseService::start();
+        let mut sync = SyncState::default();
+        let no_matches: [Range<usize>; 0] = [];
+        let search = SearchHighlights::new(&no_matches, 0, None, 0);
+        let size = Vec2::new(520.0, 640.0);
+
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert!(doc.source.viewport.is_some());
+        assert!(max_painted_text_len(&out) <= SOURCE_WINDOW_MAX_BYTES);
+        let cached_len = doc
+            .source
+            .galley_cache
+            .as_ref()
+            .map(|cache| cache.galley.text().len())
+            .unwrap_or(0);
+        assert!(cached_len > 0 && cached_len <= SOURCE_WINDOW_MAX_BYTES);
+        assert!(doc.source.style_cache.is_empty());
+        assert!(doc.source.code_cache.is_empty());
+        assert_eq!(doc.source.line_heights.len(), 1);
+        assert_eq!(doc.source.line_tops.len(), 2);
+        let total: f32 = doc.source.line_heights.iter().sum();
+        assert!((total - doc.source.line_tops[1]).abs() < 0.01);
+        assert!(out.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.rows.len() > 1
+        )));
+
+        doc.source.scroll_to_byte = Some(marker_byte);
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert_eq!(doc.source.scroll_to_byte, None);
+        assert!(max_painted_text_len(&out) <= SOURCE_WINDOW_MAX_BYTES);
+        assert!(out.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains(marker)
+        )));
+
+        doc.source.cursor = marker_byte;
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        assert_ne!(doc.source.cursor, marker_byte);
+        assert!(doc.source.cursor > marker_byte);
+        assert_eq!(doc.source.selection, None);
+
+        doc.source.cursor = marker_byte;
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            vec![egui::Event::Text("X".into())],
+        );
+        let expected = format!(
+            "{}X{}{}",
+            &text[..marker_byte],
+            &text[marker_byte..marker_byte + marker.len()],
+            &text[marker_byte + marker.len()..]
+        );
+        assert_eq!(doc.source.mirror, expected);
+        assert_eq!(doc.doc.text(), expected);
+        assert_eq!(doc.source.cursor, marker_byte + 1);
+
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert!(max_painted_text_len(&out) <= SOURCE_WINDOW_MAX_BYTES);
+        assert!(doc.source.style_cache.is_empty());
+        assert_eq!(doc.source.line_heights.len(), 1);
+        assert_eq!(doc.source.line_tops.len(), 2);
+        let total: f32 = doc.source.line_heights.iter().sum();
+        assert!((total - doc.source.line_tops[1]).abs() < 0.01);
+    }
+
+    #[test]
+    fn single_long_unicode_crlf_line_edits_and_select_all() {
+        let mut text = "é界🙂 ".repeat(12_000);
+        text.push_str("\r\n");
+        assert!(text.len() > 120_000);
+        let at = text.find('🙂').unwrap();
+        let original = text.clone();
+        let mut doc = OpenDoc::new_untitled(&text);
+        assert!(use_windowed_source(&doc));
+        assert_eq!(doc.source.line_starts.len(), 2);
+        doc.source.focus_requested = true;
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let service = ParseService::start();
+        let mut sync = SyncState::default();
+        let no_matches: [Range<usize>; 0] = [];
+        let search = SearchHighlights::new(&no_matches, 0, None, 0);
+        let size = Vec2::new(520.0, 640.0);
+
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert!(max_painted_text_len(&out) <= SOURCE_WINDOW_MAX_BYTES);
+        assert!(doc.source.style_cache.is_empty());
+
+        doc.source.cursor = at;
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            vec![egui::Event::Text("Z".into())],
+        );
+        let expected = format!("{}Z{}", &original[..at], &original[at..]);
+        assert_eq!(doc.source.mirror, expected);
+        assert!(doc.source.mirror.ends_with("\r\n"));
+        assert_eq!(doc.source.cursor, at + 1);
+        assert_eq!(doc.doc.text(), expected);
+
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert!(max_painted_text_len(&out) <= SOURCE_WINDOW_MAX_BYTES);
+        assert_eq!(doc.source.line_starts.len(), 2);
+
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(doc.source.selection, Some((0, doc.source.mirror.len())));
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            vec![egui::Event::Text("new".into())],
+        );
+        assert_eq!(doc.source.mirror, "new");
+        assert_eq!(doc.doc.text(), "new");
+        assert_eq!(doc.source.cursor, 3);
+    }
+
+    #[test]
+    fn single_long_line_no_wrap_keeps_one_row_and_bounds_layout() {
+        let text = "word ".repeat(30_000);
+        assert!(text.len() > 120_000);
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let mut typo = TypographySettings::default();
+        typo.source_wrap = false;
+        let service = ParseService::start();
+        let mut sync = SyncState::default();
+        let no_matches: [Range<usize>; 0] = [];
+        let search = SearchHighlights::new(&no_matches, 0, None, 0);
+        let mut doc = OpenDoc::new_untitled(&text);
+        assert!(use_windowed_source(&doc));
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            Vec2::new(520.0, 640.0),
+            Vec::new(),
+        );
+        let source = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(&text.galley),
+                _ => None,
+            })
+            .max_by_key(|galley| galley.text().len())
+            .expect("painted source galley");
+        assert!(source.text().len() <= SOURCE_CHUNK_BYTES);
+        assert_eq!(source.rows.len(), 1);
+        assert_eq!(doc.source.line_heights.len(), 1);
+        assert!((doc.source.line_heights[0] - doc.source.row_height).abs() < 0.1);
+        assert!(doc.source.style_cache.is_empty());
+    }
+
+    #[test]
+    fn scroll_target_after_long_line_stays_bounded() {
+        let mut text = String::from("before\n");
+        text.push_str(&"word ".repeat(25_000));
+        text.push_str("\r\nafter target line");
+        let after_byte = text.find("after target").unwrap();
+        assert!(text.len() > 120_000);
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let service = ParseService::start();
+        let mut sync = SyncState::default();
+        let no_matches: [Range<usize>; 0] = [];
+        let search = SearchHighlights::new(&no_matches, 0, None, 0);
+        let mut doc = OpenDoc::new_untitled(&text);
+        assert!(use_windowed_source(&doc));
+        let size = Vec2::new(520.0, 640.0);
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        doc.source.scroll_to_byte = Some(after_byte);
+        let out = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert_eq!(doc.source.scroll_to_byte, None);
+        assert!(max_painted_text_len(&out) <= SOURCE_WINDOW_MAX_BYTES);
+        assert!(out.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains("after target")
+        )));
+        assert_eq!(doc.source.line_heights.len(), doc.source.line_starts.len());
+        let total: f32 = doc.source.line_heights.iter().sum();
+        assert!((total - doc.source.line_tops.last().copied().unwrap_or(0.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn measure_long_line_window_is_chunk_bounded() {
+        egui::__run_test_ui(|ui| {
+            let text = "word ".repeat(30_000);
+            let theme = Theme::new(ResolvedTheme::Light);
+            let typo = TypographySettings::default();
+            let wrap = 420.0;
+            let mut doc = OpenDoc::new_untitled(&text);
+            assert!(use_windowed_source(&doc));
+            ensure_line_metrics(ui, &theme, &typo, &mut doc, wrap);
+            assert_eq!(doc.source.line_heights.len(), 1);
+            let row_h = doc.source.row_height;
+            measure_line_window(ui, &theme, &typo, &mut doc, wrap, 0, 0, row_h);
+            assert!(doc.source.style_cache.is_empty());
+            assert_eq!(doc.source.line_heights.len(), 1);
+            assert_eq!(doc.source.line_tops.len(), 2);
+            let total: f32 = doc.source.line_heights.iter().sum();
+            assert!((total - doc.source.line_tops[1]).abs() < 0.01);
+            let chunk_entries = doc
+                .source
+                .block_heights
+                .values()
+                .filter(|entry| entry.chunk_rev != 0)
+                .count();
+            let expected_chunks = text.len().div_ceil(SOURCE_CHUNK_BYTES);
+            assert!(chunk_entries <= expected_chunks + 2);
+        });
+    }
+
+    #[test]
+    fn windowed_galley_cache_tracks_same_text_at_different_slice_offsets() {
+        let repeated = "fn value() {}\n";
+        let mut text = "filler line\n".repeat(80);
+        text.push('\n');
+        let paragraph_start = text.len();
+        text.push_str(&repeated.repeat(120));
+        text.push('\n');
+        text.push_str("```rust\n");
+        let code_start = text.len();
+        text.push_str(&repeated.repeat(120));
+        text.push_str("```\n\n");
+        text.push_str(&"tail filler\n".repeat(1100));
+        let paragraph_target = paragraph_start + repeated.len() * 30;
+        let code_target = code_start + repeated.len() * 30;
+
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let service = ParseService::start();
+        let mut sync = SyncState::default();
+        let no_matches: [Range<usize>; 0] = [];
+        let search = SearchHighlights::new(&no_matches, 0, None, 0);
+        let mut doc = OpenDoc::new_untitled(&text);
+        assert!(use_windowed_source(&doc));
+        let size = Vec2::new(520.0, 640.0);
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+
+        doc.source.scroll_to_byte = Some(paragraph_target);
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert_eq!(doc.source.scroll_to_byte, None);
+        let paragraph_galley = doc
+            .source
+            .galley_cache
+            .as_ref()
+            .expect("paragraph galley cache")
+            .galley
+            .clone();
+
+        doc.source.scroll_to_byte = Some(code_target);
+        let _ = run_windowed_frame(
+            &ctx,
+            &theme,
+            &typo,
+            &mut doc,
+            &mut sync,
+            &service,
+            &search,
+            size,
+            Vec::new(),
+        );
+        assert_eq!(doc.source.scroll_to_byte, None);
+        let code_galley = doc
+            .source
+            .galley_cache
+            .as_ref()
+            .expect("code galley cache")
+            .galley
+            .clone();
+        assert_eq!(paragraph_galley.text(), code_galley.text());
+        assert!(!Arc::ptr_eq(&paragraph_galley, &code_galley));
+        let keyword = theme.syntax.color(TokenKind::Keyword);
+        assert!(!paragraph_galley
+            .job
+            .sections
+            .iter()
+            .any(|section| section.format.color == keyword));
+        assert!(code_galley
+            .job
+            .sections
+            .iter()
+            .any(|section| section.format.color == keyword));
     }
 }

@@ -1,6 +1,31 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-29
+
+### Added
+
+- LiltMD checks GitHub for stable releases on startup when a check is due. You can skip a version, check manually or turn off automatic checks under **Settings > Updates**. Downloads open in your browser. LiltMD never installs updates automatically.
+- Choose Geist, Source Sans 3, or Fira Sans under **Settings > Appearance > Interface font**. Geist is the new default for menus and controls.
+- Choose **Settings > Typography > Body typeface > Geist** to use Geist in Visual and Preview without changing the interface font. Spectral remains the document default.
+
+### Changed
+
+- Settings groups related controls by category and moves the category selector to the top in small windows. Shortcut labels follow your platform.
+
+### Performance
+
+- Large files now parse in the background on open and after edits. Find also runs in the background on large documents.
+- Source draws long lines in sections. Large tables measure rows as you scroll. In five paired Windows runs, median p90 UI frame time fell from 47.90 to 0.40 ms for a 256 KiB line and from 7.29 to 0.82 ms for a 2,000-row table.
+
+### Fixed
+
+- Save checks for changes on disk even when another editor preserved the file size and timestamp. You can save a copy before deciding which version to keep.
+- New recovery drafts preserve the UTF-8 byte-order mark. LiltMD skips malformed drafts and checks for unsaved work in the background.
+- An unknown interface font or invalid cached release no longer resets recent files, layouts, or your choice to disable automatic checks.
+- Source now handles rapid typing and cursor movement in order in large files. Moving up immediately after typing a multibyte character no longer causes a crash.
+- Wide cells in large tables no longer draw over adjacent columns.
+- Fira Sans now uses Medium Italic for combined bold and italic text instead of requesting a missing font.
+- Linux builds use the patched D-Bus library for RUSTSEC-2026-0724.
 
 ## [0.3.0] - 2026-12-28
 

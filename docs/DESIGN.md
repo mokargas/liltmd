@@ -1,12 +1,12 @@
 # LiltMD Design System
 
-LiltMD takes its visual cues from a paper notebook. It uses Spectral for long-form text, compact Fira Sans for controls, and Phosphor (Regular) icons plus a custom app mark. Fine rules separate the warm, neutral panels. Sage green draws attention to active controls and links.
+LiltMD takes its visual cues from a paper notebook. It uses Spectral for long-form text, Geist for controls, and Phosphor (Regular) icons plus a custom app mark. Fine rules separate the warm, neutral panels. Sage green draws attention to active controls and links.
 
 ## 1. Principles
 
 1. **Keep the document in view.** Compact toolbars leave room for the text. The document uses `bg_editor` to separate it from the surrounding panels.
 2. **Warm neutrals, one accent.** Primary buttons pair pastel green with dark ink. In light mode, thin marks and links use deeper greens so they stand out against the paper.
-3. **Typography does the hierarchy.** Spectral (serif) is the default document body; headings are the same face at larger sizes and weight rather than colour or boxes. Fira Sans is the interface voice; IBM Plex Mono is code and source.
+3. **Typography does the hierarchy.** Spectral (serif) is the default document body; headings are the same face at larger sizes and weight rather than colour or boxes. **Appearance > Interface font** offers Geist (default), Source Sans 3 and Fira Sans. IBM Plex Mono is for code and source.
 4. **Contextual over persistent.** Editing controls appear when relevant: the floating toolbar only for a selection, the table toolbar only while a cell is active, block handles on hover, the slash menu on `/`.
 5. **Flat and precise.** No gradients, no glassmorphism, no heavy shadows inside the page. Elevation exists only for things that float above the page (menus, toasts, tooltips, the floating toolbar, windows): a soft warm shadow and a 1 px border. Corner radii are small (3–10 px); pills only for chips.
 6. **Both themes designed, not inverted.** Light is warm white paper with stone chrome and cocoa ink. Dark pairs espresso and charcoal surfaces with cream text, pale sage accents and warm, low-contrast borders.
@@ -62,20 +62,22 @@ Every colour in the UI comes from `Palette` (light/dark) or `SyntaxPalette`. Vie
 | Role | Face | Size / weight | Notes |
 | --- | --- | --- | --- |
 | LiltMD wordmark | Spectral SemiBold | 36 px on Welcome | `widgets::wordmark`; About uses the 18 px `dialog_title` heading beside the mark |
-| Section labels | Fira Sans SemiBold | 10.5 px, uppercase, +tracking via caps, `text_tertiary` | “OUTLINE”, “FRONT MATTER · YAML”, menu group titles |
-| Toolbar labels | Fira Sans Medium | 12.5 px | Layout menu, heading block label |
-| Menu items | Fira Sans | 13 px; shortcuts 11 px `text_tertiary` right-aligned | `theme.control_height()` rows (32 px at 100%) |
-| Body UI | Fira Sans | 13.5 px | Buttons 13 px Medium; small 11.5 px for meta. All interface text scales with Interface scale via `fonts::fs` |
-| Kbd hints | Fira Sans Medium | 10.5 px on `bg_subtle` chip | `Ctrl+N`, `F1`, `Esc` |
-| Document body | Spectral, Fira Sans or IBM Plex Mono (`DocFont`) | default 17 px (13–26 configurable) | Line height 1.52× default; 1.42× compact, 1.62× airy. Headings and inline code use the same family / mono |
+| Section labels | Interface SemiBold | 10.5 px, uppercase, +tracking via caps, `text_tertiary` | “OUTLINE”, “FRONT MATTER · YAML”, menu group titles |
+| Toolbar labels | Interface Medium | 12.5 px | Layout menu, heading block label |
+| Menu items | Interface Regular | 13 px; shortcuts 11 px `text_tertiary` right-aligned | `theme.control_height()` rows (32 px at 100%) |
+| Body UI | Interface Regular | 13.5 px | Buttons 13 px Medium; small 11.5 px for meta. All interface text scales with Interface scale via `fonts::fs` |
+| Kbd hints | Interface Medium | 10.5 px on `bg_subtle` chip | `Ctrl+N`, `F1`, `Esc` |
+| Document body | Spectral, Fira Sans, IBM Plex Mono, or Geist (`DocFont`) | default 16 px (13–26 configurable) | Line height 1.52× default; 1.42× compact, 1.62× airy. Headings follow the body typeface. Inline code uses IBM Plex Mono. |
 | Headings | same family, bold | H1 1.95×, H2 1.55×, H3 1.28×, H4 1.12×, H5 1.0×, H6 0.92× of body | Line height 1.18–1.24 |
 | Blockquote | body face, regular | body size, `text_secondary`, 3 px `quote_bar` rule at +3 px | Indented 18 px |
-| Inline code / code cards | IBM Plex Mono | Inline 0.88× body; code cards 0.86× body (11.5–16 px), line height 1.58× | Code card header label Fira Sans SemiBold 10.5 px uppercase |
+| Inline code / code cards | IBM Plex Mono | Inline 0.88× body; code cards 0.86× body (11.5–16 px), line height 1.58× | Code card header label Interface SemiBold 10.5 px uppercase |
 | Math | Spectral/fallback proportional | 1.06× body for display, 1.12× in cards | Painted by `liltmd-render` |
 | Source editor | IBM Plex Mono (Regular/Medium/Bold/Italic) | default 14.5 px (11–22 configurable), line height 1.62× | Markdown markers dimmed `text_tertiary`; markers are hidden in Preview and by default in Visual (the Show Markdown markers setting dims them; the active inline editor shows them while editing) |
-| Status bar | Fira Sans / Plex Mono | 11 px | Mono for EOL/encoding and benchmark readout |
+| Status bar | Interface Regular / Plex Mono | 11 px | Mono for EOL/encoding and benchmark readout |
 
-Document typography is configurable in Settings: body typeface (**Serif** Spectral / **Sans** Fira Sans / **Mono** IBM Plex Mono, `DocFont`), document size (13–26 px), reading width (480–1200 px, default 760), density (Compact/Cosy/Airy: line height, paragraph gap, heading margins and block spacing all scale via `density_scale()` and `doc_line_gap`). The interface itself has its own **Interface scale** (80–130%) and **Interface density** (Compact/Regular/Roomy) controls under Appearance. The document column is centered with a minimum 20–24 px margin (and ~44–54 px for the gutter) and capped at the reading width, never wider than the pane.
+**Settings > Typography > Body typeface** controls Visual and Preview independently of the interface font. **Serif** uses Spectral by default. The other choices are **Sans** (Fira Sans), **Mono** (IBM Plex Mono), and **Geist**.
+
+Typography also controls document size (13–26 px), reading width (480–1200 px, default 760), and density (Compact, Cosy, or Airy). Density changes line height, paragraph gaps, heading margins, and block spacing via `density_scale()` and `doc_line_gap`. The interface itself has its own **Interface scale** (80–130%) and **Interface density** (Compact/Regular/Roomy) controls under Appearance. The document column is centered with a minimum 20–24 px margin (and ~44–54 px for the gutter) and capped at the reading width, never wider than the pane.
 
 ## 4. Layout and metrics
 
@@ -83,7 +85,8 @@ Document typography is configurable in Settings: body typeface (**Serif** Spectr
 
 **Window regions**
 
-- **Tab strip (42 px).** The three-line **Menu** button uses `egui_phosphor::regular::LIST`. Document tabs scroll horizontally. The active tab has a 2 px accent underline, and a dot marks unsaved changes. Click the X or middle-click to close a tab. The **+** button creates a document. Focus, Find, theme, and Settings controls sit on the right.
+- **Menu bar (36 px).** File, Edit, View, Format, Insert and Help sit on the left. Groups that do not fit move under **More**. Focus, Find, theme and Settings stay on the right.
+- **Tab strip (42 px).** When documents are open, their tabs scroll horizontally on a separate row below the menus. The active tab has a 2 px accent underline, and a dot marks unsaved changes. Click the X or middle-click to close a tab. The **+** button creates a document and stays outside the scrolling area.
 - **Toolbar (44 px).** Settings can hide individual groups (File, Edit, Format, Blocks, Insert, Workspace), hide the toolbar, or move it to the bottom. **Layout** opens the preset menu, which marks the current preset. When Preview takes focus, **Preview active** and **Select text to copy** replace the editing controls without moving the document.
 - **Sidebar (left, resizable 190–440 px, default 240, all × `theme.unit()` and capped by the viewport width):** a segmented control “Outline | Find” with a compact hide button; Outline shows the heading tree; Find shows the find/replace controls (search field, match counter with previous/next, `Aa`/`Word`/`.*` chips, replace field, Replace / Replace all, inline regex errors).
 - **Dock area:** pane tabs are compact (not stretched), 32 px (`32.0 * theme.unit()`), each tab has an X; panes carry the dock background `bg_editor`; a 1 px `border_subtle` hairline runs under the tab bar; separators are 1 px `border_subtle` turning `accent` on hover/drag.
@@ -136,7 +139,7 @@ Selection and focus are independent. Selected chips, segments, and theme rows ke
 
 **Focus mode** shows only the active document pane. On entry or a pane change, a two-second cue shows the pane title and **Esc to exit Focus**. It takes no input and does not shift the text. Visual hides block handles and the floating selection toolbar. **Preview · Read-only** allows selection and copying but never edits the document. Task circles in Preview show status without acting as checkboxes.
 
-Animations are subtle and functional: the switch knob eases (120 ms), button/row hover colours switch immediately (no fades that lag the pointer), scroll-to-target is a single programmatic jump (no inertial animation). Settings → Workspace → **Reduce motion** sets the global egui `animation_time` to zero so switches and any animated state snap directly to their final state (static first frame, no motion); the setting is persisted. The UI requests repaints only when work is pending (background parse, automation, toasts). Keyboard focus is visible on every custom control as an accent ring (`focus_ring` / per-widget logic). The primary text editor draws a 1.5 px accent caret.
+Animations are subtle and functional: the switch knob eases (120 ms), button/row hover colours switch immediately (no fades that lag the pointer), scroll-to-target is a single programmatic jump (no inertial animation). Settings → Accessibility → **Reduce motion** sets the global egui `animation_time` to zero so switches and any animated state snap directly to their final state (static first frame, no motion); the setting is persisted. The UI requests repaints only when work is pending (background parse, automation, toasts). Keyboard focus is visible on every custom control as an accent ring (`focus_ring` / per-widget logic). The primary text editor draws a 1.5 px accent caret.
 
 ## 7. Accessibility
 

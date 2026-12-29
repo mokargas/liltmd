@@ -23,6 +23,8 @@ pub enum CoreError {
     },
     #[error("failed to decode file {path}: {message}")]
     Decode { path: PathBuf, message: String },
+    #[error("The file changed on disk. Save a copy, or cancel and choose Keep mine before saving again.")]
+    SaveConflict(crate::document::DiskStamp),
     #[error("recovery store error: {0}")]
     Recovery(String),
     #[error("serialization error: {0}")]

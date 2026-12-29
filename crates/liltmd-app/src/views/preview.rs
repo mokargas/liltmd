@@ -10,7 +10,7 @@ use liltmd_core::markdown::{Block, BlockKind};
 
 use crate::doc::{OpenDoc, ParseService};
 use crate::fonts;
-use crate::rich::{self, BaseKind, InlineBase, RenderCtx, RenderMode, SearchHighlights};
+use crate::rich::{self, RenderCtx, RenderMode, SearchHighlights};
 use crate::sync::{SyncState, ViewKind};
 use crate::theme::{Theme, TypographySettings};
 
@@ -308,7 +308,7 @@ fn render_image_block(
             text.to_string(),
             FontId::new(
                 typography.doc_font_size * 0.8,
-                fonts::family(fonts::DOC_SERIF_ITALIC),
+                typography.body_italic_family(),
             ),
             color,
             col_width,
@@ -371,13 +371,6 @@ fn render_image_block(
         p.text_secondary,
     );
     card_h
-}
-
-/// Used by tests: verify the preview supports inline-only base styles.
-#[allow(dead_code)]
-fn _base_check() -> BaseKind {
-    let _ = InlineBase::body;
-    BaseKind::Serif
 }
 
 /// Height estimate used for off-screen blocks; math is measured with the

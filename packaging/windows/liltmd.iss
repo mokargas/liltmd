@@ -1,12 +1,12 @@
 ; LiltMD - Inno Setup installer script
-; Build with:  ISCC.exe /DLiltMDVersion=0.3.0 packaging\windows\liltmd.iss
+; Build with:  ISCC.exe /DLiltMDVersion=0.4.0 packaging\windows\liltmd.iss
 ; Or via:      pwsh packaging\windows\build-installer.ps1
 ;
 ; Paths in this script are relative to this file's directory
 ; (packaging\windows\), so it can be compiled from any working directory.
 
 #ifndef LiltMDVersion
-#define LiltMDVersion "0.3.0"
+#define LiltMDVersion "0.4.0"
 #endif
 #define LiltMDPublisher "LiltMD Contributors"
 #define LiltMDUrl "https://github.com/mokargas/liltmd"
@@ -51,6 +51,8 @@ RestartApplications=no
 
 #if FileExists("..\..\LICENSE")
 LicenseFile=..\..\LICENSE
+#else
+#error Required package file LICENSE is missing.
 #endif
 
 [Languages]
@@ -65,9 +67,43 @@ Source: "..\..\target\release\{#LiltMDExeName}"; DestDir: "{app}"; Flags: ignore
 Source: "..\..\assets\icons\liltmd.ico"; DestDir: "{app}"; Flags: ignoreversion
 #if FileExists("..\..\LICENSE")
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+#else
+#error Required package file LICENSE is missing.
 #endif
 #if FileExists("..\..\README.md")
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+#else
+#error Required package file README.md is missing.
+#endif
+#if FileExists("..\..\docs\DEPENDENCIES.md")
+Source: "..\..\docs\DEPENDENCIES.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+#else
+#error Required package file docs\DEPENDENCIES.md is missing.
+#endif
+#if FileExists("..\..\assets\fonts\OFL-FiraSans.txt")
+Source: "..\..\assets\fonts\OFL-FiraSans.txt"; DestDir: "{app}\assets\fonts"; Flags: ignoreversion
+#else
+#error Required package file assets\fonts\OFL-FiraSans.txt is missing.
+#endif
+#if FileExists("..\..\assets\fonts\OFL-Geist.txt")
+Source: "..\..\assets\fonts\OFL-Geist.txt"; DestDir: "{app}\assets\fonts"; Flags: ignoreversion
+#else
+#error Required package file assets\fonts\OFL-Geist.txt is missing.
+#endif
+#if FileExists("..\..\assets\fonts\OFL-IBMPlexMono.txt")
+Source: "..\..\assets\fonts\OFL-IBMPlexMono.txt"; DestDir: "{app}\assets\fonts"; Flags: ignoreversion
+#else
+#error Required package file assets\fonts\OFL-IBMPlexMono.txt is missing.
+#endif
+#if FileExists("..\..\assets\fonts\OFL-SourceSans3.txt")
+Source: "..\..\assets\fonts\OFL-SourceSans3.txt"; DestDir: "{app}\assets\fonts"; Flags: ignoreversion
+#else
+#error Required package file assets\fonts\OFL-SourceSans3.txt is missing.
+#endif
+#if FileExists("..\..\assets\fonts\OFL-Spectral.txt")
+Source: "..\..\assets\fonts\OFL-Spectral.txt"; DestDir: "{app}\assets\fonts"; Flags: ignoreversion
+#else
+#error Required package file assets\fonts\OFL-Spectral.txt is missing.
 #endif
 
 [Icons]

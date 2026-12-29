@@ -84,9 +84,16 @@ impl eframe::App for LiltMdApp {
 
         self.refresh_theme(&ctx);
         self.poll_background(&ctx);
+        self.poll_search(&ctx);
         self.setup_automation_state(&ctx);
         self.inject_automation_input(&ctx);
+        let was_in_settings = self.settings_open;
+        let previous_focus = ctx.memory(|m| m.focused());
         self.handle_shortcuts(&ctx);
+        // The editors read raw events before egui draws the modal, including on
+        // the opening frame when the document may still have keyboard focus.
+        let modal_events = (self.settings_open || self.about_open)
+            .then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
 
         // Drag and drop files onto the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -137,14 +144,7 @@ impl eframe::App for LiltMdApp {
                 });
         } else {
             let has_doc = !self.docs.is_empty();
-            egui::Panel::top("liltmd-tabbar")
-                .exact_size(self.theme.tab_height())
-                .frame(
-                    egui::Frame::new()
-                        .fill(self.theme.palette.bg_panel)
-                        .inner_margin(0),
-                )
-                .show(ui, |ui| self.show_top_bar(ui));
+            self.show_top_bar(ui);
             // Preserve the viewport under the pointer when a split changes focus.
             let show_toolbar = has_doc
                 && self.toolbar_visible
@@ -165,7 +165,7 @@ impl eframe::App for LiltMdApp {
                     )
                     .show(ui, |ui| self.show_toolbar(ui));
             }
-            if has_doc && self.status_bar_visible {
+            if self.status_bar_visible && (has_doc || self.update_notice().is_some()) {
                 egui::Panel::bottom("liltmd-status")
                     .exact_size(self.theme.status_height())
                     .frame(
@@ -212,9 +212,26 @@ impl eframe::App for LiltMdApp {
         }
 
         // Floating windows and overlays.
+        if let Some(events) = modal_events {
+            ctx.input_mut(|i| i.events = events);
+        }
+        if self.settings_open && !was_in_settings {
+            self.focus_before_settings = previous_focus;
+        }
+        // Restore only on a frame without the modal. egui ignores background
+        // focus when registering widgets under the previous frame's modal.
+        if !self.settings_open && !self.about_open && !self.update_open {
+            if let Some(id) = self.focus_before_settings.take() {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         self.show_settings_window(&ctx);
+        if was_in_settings && !self.settings_open {
+            ctx.request_repaint();
+        }
         self.show_shortcuts_window(&ctx);
         self.show_about_window(&ctx);
+        self.show_update_window(&ctx);
         self.show_modals(&ctx);
         self.show_toasts(&ctx);
         self.handle_automation(&ctx);

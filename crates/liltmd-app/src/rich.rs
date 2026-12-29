@@ -30,8 +30,7 @@ pub enum RenderMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseKind {
-    Serif,
-    Sans,
+    Document,
     Mono,
 }
 
@@ -49,11 +48,7 @@ pub struct InlineBase {
 impl InlineBase {
     pub fn body(theme: &Theme, typo: &TypographySettings, quote: bool) -> Self {
         Self {
-            kind: match typo.doc_font {
-                crate::theme::DocFont::Serif => BaseKind::Serif,
-                crate::theme::DocFont::Sans => BaseKind::Sans,
-                crate::theme::DocFont::Mono => BaseKind::Mono,
-            },
+            kind: BaseKind::Document,
             size: typo.doc_font_size,
             color: if quote {
                 theme.palette.text_secondary
@@ -72,11 +67,7 @@ impl InlineBase {
 
     pub fn heading(theme: &Theme, typo: &TypographySettings, level: u8) -> Self {
         Self {
-            kind: match typo.doc_font {
-                crate::theme::DocFont::Serif => BaseKind::Serif,
-                crate::theme::DocFont::Sans => BaseKind::Sans,
-                crate::theme::DocFont::Mono => BaseKind::Mono,
-            },
+            kind: BaseKind::Document,
             size: typo.heading_size(level),
             color: theme.palette.text_primary,
             bold: true,
@@ -161,17 +152,14 @@ fn set_style(runs: &mut Vec<Run>, range: Range<usize>, mutate: impl Fn(&mut RSty
 
 fn family_for(typo: &TypographySettings, kind: BaseKind, bold: bool, italic: bool) -> FontFamily {
     match kind {
-        BaseKind::Serif => match (bold, italic) {
+        BaseKind::Document => match (bold, italic) {
             (true, true) => typo.body_bold_italic_family(),
             (true, false) => typo.body_bold_family(),
             (false, true) => typo.body_italic_family(),
+            (false, false) if typo.doc_font == crate::theme::DocFont::Mono => {
+                typo.body_medium_family()
+            }
             (false, false) => typo.body_family(),
-        },
-        BaseKind::Sans => match (bold, italic) {
-            (true, true) => fonts::family(fonts::DOC_SANS_BOLD_ITALIC),
-            (true, false) => fonts::family(fonts::DOC_SANS_BOLD),
-            (false, true) => fonts::family(fonts::DOC_SANS_ITALIC),
-            (false, false) => fonts::family(fonts::DOC_SANS),
         },
         BaseKind::Mono => match (bold, italic) {
             (true, _) => fonts::family(fonts::MONO_BOLD),
@@ -990,7 +978,7 @@ fn inline_job_impl(
             let mut math_style = run.style.clone();
             math_style.italic = true;
             math_style.marker = false;
-            math_style.kind = BaseKind::Serif;
+            math_style.kind = BaseKind::Document;
             if let Some(m) = map.as_deref_mut() {
                 for _ in uni.chars() {
                     m.push(mr.clone());
@@ -1382,14 +1370,7 @@ pub fn layout_key(parsed_rev: u64, typo: &TypographySettings, col_width: f32) ->
     buf.extend_from_slice(&parsed_rev.to_le_bytes());
     buf.extend_from_slice(&typo.doc_font_size.to_bits().to_le_bytes());
     buf.extend_from_slice(&typo.reading_width.to_bits().to_le_bytes());
-    buf.extend_from_slice(&[
-        typo.density,
-        match typo.doc_font {
-            crate::theme::DocFont::Serif => 0,
-            crate::theme::DocFont::Sans => 1,
-            crate::theme::DocFont::Mono => 2,
-        },
-    ]);
+    buf.extend_from_slice(&[typo.density, typo.doc_font as u8]);
     buf.extend_from_slice(&col_width.to_bits().to_le_bytes());
     liltmd_core::text::fnv1a64(&buf)
 }
@@ -2410,17 +2391,22 @@ fn render_table(
                 None => table::layout_empty_cell_galley(ui, base, ctx.theme),
             };
             let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
+            let cell_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_width, row_h));
+            let saved_clip = ui.clip_rect();
+            ui.shrink_clip_rect(cell_rect);
+            let cell_painter = ui.painter().with_clip_rect(ui.clip_rect());
             paint_table_cell(
                 ui,
                 ctx,
-                &painter,
-                Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_width, row_h)),
+                &cell_painter,
+                cell_rect,
                 galley,
                 align,
                 pad_x,
                 text,
                 &row.cells.get(c).map_or(0..0, |cell| cell.content.clone()),
             );
+            ui.set_clip_rect(saved_clip);
             x += col_width;
         }
         painter.line_segment(
@@ -2874,6 +2860,30 @@ mod tests {
     }
 
     #[test]
+    fn geist_document_styles_keep_code_monospace() {
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo: TypographySettings = serde_json::from_str(r#"{"doc_font":"geist"}"#).unwrap();
+        let ctx = egui::Context::default();
+        fonts::install_with_ui_font(&ctx, fonts::UiFont::SourceSans3);
+        let body = InlineBase::body(&theme, &typo, false);
+        let heading = InlineBase::heading(&theme, &typo, 1);
+        let (header, cell) = table::table_bases(&theme, &typo);
+        for (base, text, face) in [
+            (&body, "plain", "geist-regular"),
+            (&body, "*italic*", "geist-italic"),
+            (&body, "**bold**", "geist-bold"),
+            (&body, "`code`", "plexmono-medium"),
+            (&heading, "Title", "geist-bold"),
+            (&header, "Column", "geist-bold"),
+            (&cell, "Cell", "geist-regular"),
+        ] {
+            let job = inline_job(text, &(0..text.len()), &theme, &typo, base, 600., true);
+            let family = &job.sections[0].format.font_id.family;
+            ctx.fonts(|f| assert_eq!(f.definitions().families[family][0], face, "{text}"));
+        }
+    }
+
+    #[test]
     fn inline_marks_map_through_formatting_and_unicode() {
         let text = "Intro **bold** and *café*.";
         let bold = text.find("bold").unwrap();
@@ -3180,5 +3190,103 @@ mod tests {
                 .iter()
                 .any(|v| v.color == p.mark_bg));
         });
+    }
+
+    #[test]
+    fn large_preview_table_clips_unsampled_wide_cell_to_its_column() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let theme = Theme::new(ResolvedTheme::Light);
+        let typo = TypographySettings::default();
+        let width = 300.0f32;
+        let narrow = "i".repeat(48);
+        let wide = "W".repeat(40);
+        let mut text = String::from("| i | i |\n| --- | --- |\n");
+        for i in 0..300 {
+            if i == 100 {
+                text.push_str(&format!("| {wide} | i |\n"));
+            } else {
+                text.push_str(&format!("| {narrow} | {narrow} |\n"));
+            }
+        }
+        let parsed = liltmd_core::parse_markdown(&text);
+        let (block, table) = parsed
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Table(table) => Some((block.clone(), table.clone())),
+                _ => None,
+            })
+            .expect("table block");
+        let mut geometry: Option<Arc<table::TableGeometry>> = None;
+        let mut warm = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(width);
+            geometry = Some(table::table_geometry(
+                ui,
+                &text,
+                &table,
+                width,
+                &theme,
+                &typo,
+                table::TableFlavor::Preview,
+            ));
+        });
+        warm.textures_delta.clear();
+        let geometry = geometry.expect("geometry");
+        let target = 101usize;
+        let mut code_cache = CodeCache::new();
+        let mut origin = Pos2::ZERO;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(width);
+            origin = ui.cursor().min;
+            ui.set_clip_rect(Rect::from_min_size(
+                Pos2::new(origin.x, origin.y + geometry.row_top(target)),
+                Vec2::new(width, geometry.row_height(target)),
+            ));
+            let mut render_ctx = RenderCtx {
+                selection: &mut Default::default(),
+                theme: &theme,
+                typo: &typo,
+                mode: RenderMode::Preview,
+                column_width: width,
+                code_cache: &mut code_cache,
+                quote: false,
+                show_markers: false,
+            };
+            render_block_with_marks(ui, &mut render_ctx, &text, &block, None);
+        });
+        output.textures_delta.clear();
+        let wide_shape = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text_shape) if text_shape.galley.job.text.contains(&wide) => {
+                    Some((clipped, text_shape))
+                }
+                _ => None,
+            })
+            .expect("wide unsampled cell painted");
+        assert!(
+            wide_shape.1.galley.size().x > geometry.col_w[0],
+            "fixture must overflow its column"
+        );
+        let col_right = origin.x + geometry.col_w[0];
+        assert!(
+            wide_shape.0.clip_rect.right() <= col_right + 0.01,
+            "wide cell clip {:?} crosses column right {col_right}",
+            wide_shape.0.clip_rect
+        );
+        assert!(wide_shape.0.clip_rect.left() >= origin.x - 0.01);
+
+        let second_col = output
+            .shapes
+            .iter()
+            .find(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(text_shape)
+                if text_shape.pos.x >= col_right && text_shape.galley.job.text == "i")
+            })
+            .expect("second column cell painted");
+        assert!(second_col.clip_rect.left() >= col_right - 0.01);
+        assert!(second_col.clip_rect.right() <= origin.x + width + 0.01);
     }
 }

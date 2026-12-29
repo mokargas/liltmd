@@ -477,6 +477,10 @@ pub fn setup_demo(app: &mut LiltMdApp, demo: &str, ctx: &egui::Context) {
             set_document_content(app, DEMO_DOC);
             app.modal = Some(crate::app::Modal::ConfirmQuit);
         }
+        "geist" => {
+            set_document_content(app, DEMO_DOC);
+            app.cfg.typography.doc_font = crate::theme::DocFont::Geist;
+        }
         "mono" => {
             set_document_content(app, DEMO_DOC);
             app.cfg.typography.doc_font = crate::theme::DocFont::Mono;
@@ -489,6 +493,16 @@ pub fn setup_demo(app: &mut LiltMdApp, demo: &str, ctx: &egui::Context) {
         "shortcuts" => {
             set_document_content(app, DEMO_DOC);
             app.shortcuts_open = true;
+        }
+        "updates" => {
+            set_document_content(app, DEMO_DOC);
+            let mut version = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+            version.patch += 1;
+            app.cfg.updates.available = Some(crate::updates::Release {
+                version,
+                notes: "- Find and Replace now use a single focus border.\n- Open the GitHub repository from About LiltMD.".into(),
+            });
+            app.update_open = true;
         }
         "about" => {
             set_document_content(app, DEMO_DOC);

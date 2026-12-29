@@ -1,5 +1,16 @@
 # Retrospective
 
+## 0.4.0 release checks
+
+- The Fira Sans bold italic family pointed to a missing face. It now uses the bundled Medium Italic face. A test checks that every family's primary face exists for each interface font.
+- An unknown interface font or invalid cached release made the entire profile fail to load. That could turn automatic update checks back on. Each field now falls back independently. Disk tests cover the opt-out, recent files, layout preset, and valid cached releases across a save and reload.
+- A same-length external edit with a restored timestamp escaped polling. Save now checks disk content after syncing the temporary file and before renaming it. This is not a filesystem lock: a simultaneous write between the check and rename can still race.
+- The recovery worker omitted the UTF-8 BOM flag. New snapshots carry it. Older drafts still load with the previous no-BOM default. The store checks the key against the filename before offering or pruning a draft, and compares the snapshot again before deletion.
+- A stopped parser left large documents loading indefinitely. The editor uses its synchronous parser if the worker is unavailable. A regression test stops the worker with a parse pending.
+- Windowed Source dropped events after the first edit in a frame. It now applies them in order, uses current lines for vertical movement after an edit, and keys cached highlighting by slice position and style as well as text. A regression covers inserting a multibyte character and pressing Up together.
+- A wide cell outside the initial table sample could paint over its neighbour. Each cell now clips its text to its column without measuring every row.
+- Inno Setup pads `ProductVersion` with spaces. CI trims the field before comparing it with the Cargo version so a matching installer passes and a stale one fails.
+
 Each entry describes the build at that stage. For current behaviour, see [Architecture](ARCHITECTURE.md). For repeatable checks, see [Testing](TESTING.md) and [Performance](PERFORMANCE.md).
 
 ## Stage 1: Technical feasibility and architecture
@@ -141,6 +152,10 @@ User feedback after trying the built exe: cannot type in a new document; Setting
 **Regression checks after the round:** clippy `-D warnings`, fmt, 141 tests (16 app incl. 6 theme tests), release build, and all light/dark screenshots re-captured. The accessibility section of `docs/DESIGN.md` now cites the measured contrast ratios.
 
 ## Engineering bug hunt and performance review
+
+Find treated a disconnected worker like an empty queue, so a failed worker could leave the panel searching indefinitely. The app now reports the failure and starts a fresh worker on the next query. A regression test disconnects the worker; another edits the document during a pending search and checks navigation, Replace All and undo.
+
+The benchmark could start editing before a large file's first parse finished. It now waits for that parse and every subsequent edit result. The [paired comparison](PERFORMANCE.md#37-background-parsing-and-bounded-layout) reports UI time separately from the time it takes the UI to accept a background result.
 
 A second testing round used a new scripted-input harness (`--keys`, `--click`, plus `LILTMD_TYPE`/`LILTMD_KEYS` environment fallbacks) that injects real egui key, text and pointer events into the running binary, so multi-step interactions could be exercised and screenshotted without a human at the keyboard. What it found:
 
@@ -296,6 +311,30 @@ Preview copied the right text after Shift+Right, but the other pane still highli
 Desktop captures also exposed a mismatch when the window lost focus. Mirrored selections now follow the editor that owns the selection, just as egui paints it, even when another window is active.
 
 Selecting `café` after a blank code line or a CRLF in raw HTML highlighted only `caf` in the other pane. Code cards now map blank-line padding to zero source bytes and each displayed newline to the full line ending. Raw cards preserve both characters of a CRLF. The interaction tests check the highlighted characters on every row.
+
+## Find and Replace focus outline
+
+The Find input showed two outlines and a clipped top edge when it had focus in the sidebar. The field painted its normal border and `focus_ring` then painted a second stroke outside the frame, which met the scroll area clipping rect. Input fields now paint one stroke inside the field: `accent_text` at 1.5 points when focused, `input_border` at 1 point otherwise. The field keeps the same size in both states. A headless test checks the single stroke, its inside placement and unchanged size in both states.
+
+## Overflowing document tabs
+
+The tab strip could consume the space needed for global controls, and switching to an offscreen document left its tab hidden. The strip now reserves the controls' width and scrolls to the active tab when the selection or tab count changes. Headless tests cover switching documents and fitting the menus and controls at normal and maximum scale.
+
+## Find navigation and shortcut labels
+
+The Find field always advanced on Enter, even with Shift held. It now checks Shift+Enter first and keeps focus after either shortcut. A three-match test checks both wrap directions and the next keystroke.
+
+Shortcut labels showed Ctrl on macOS. They now follow egui's platform setting. The bundled fonts lack some Mac modifier symbols, so the app uses names such as Cmd and Option when system fonts cannot supply the glyphs.
+
+## Document tabs and Settings
+
+Menus and document tabs competed for the same width. Each now has a separate row. The tab overflow test checks both rows at several widths, including 680 px at 130% scale and Roomy density.
+
+Settings let Tab reach the background menus and Ctrl+N create a document. The modal now receives input before the editors can consume it. Restoring focus on the closing frame failed because egui still treated the editor as a background widget on the next frame. The app now restores focus after the editor registers on the first frame without Settings. The keyboard test checks that typing leaves the document unchanged while Settings is open and resumes after Escape.
+
+Opening About used to close Settings and clear its category. About now uses a second modal above Settings. The regression test checks that Escape, the close button and an outside click return to Updates with its feedback intact.
+
+Manual update results stay visible in Settings instead of disappearing with a toast.
 
 ## Remaining limitations and follow-ups
 

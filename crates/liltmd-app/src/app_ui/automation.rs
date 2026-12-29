@@ -75,11 +75,10 @@ impl LiltMdApp {
         // Benchmark: simulate typing edits at the end of the document and
         // measure the time until the new revision is parsed.
         if auto.bench {
-            if auto.frame == 4 && !self.bench_edits_started {
-                self.bench_edits_started = true;
-            }
-            if self.bench_edits_started && self.bench_edits_done < 40 && auto.frame >= 6 {
-                if self.bench_edit_sent_at.is_none() {
+            if self.bench_edits_done < 40 && auto.frame >= 6 {
+                if self.bench_edit_sent_at.is_none()
+                    && !self.active_doc().is_some_and(|doc| doc.parse_pending)
+                {
                     if let Some(doc) = self.docs.get_mut(self.active) {
                         let at = doc.doc.len_bytes();
                         let tx =
@@ -103,8 +102,7 @@ impl LiltMdApp {
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(4));
                 }
-            } else if self.bench_edits_started
-                && self.bench_edits_done >= 40
+            } else if self.bench_edits_done >= 40
                 && self.bench_edit_sent_at.is_none()
                 && auto.frame >= 6 + 80
                 && !self.bench_report_printed
@@ -379,6 +377,27 @@ mod tests {
     }
 
     #[test]
+    fn benchmark_waits_for_initial_parse_before_editing() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::screenshot_app(&ctx, dir.path());
+        app.new_document();
+        app.automation = Some(crate::automation::Automation {
+            bench: true,
+            frame: 3,
+            ..Default::default()
+        });
+        app.docs[app.active].parse_pending = true;
+        for _ in 0..5 {
+            app.handle_automation(&ctx);
+        }
+        assert_eq!(app.active_doc().unwrap().doc.len_bytes(), 0);
+        app.docs[app.active].parse_pending = false;
+        app.handle_automation(&ctx);
+        assert_eq!(app.active_doc().unwrap().doc.len_bytes(), 1);
+    }
+
+    #[test]
     fn benchmark_waits_for_the_last_parse() {
         let ctx = egui::Context::default();
         let dir = tempfile::tempdir().unwrap();
@@ -392,7 +411,6 @@ mod tests {
             frame_times_ms: vec![1.0],
             ..Default::default()
         });
-        app.bench_edits_started = true;
         app.bench_edits_done = 40;
         app.bench_latency_samples = vec![1.0; 39];
         app.bench_edit_sent_at = Some(std::time::Instant::now());

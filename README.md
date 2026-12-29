@@ -13,10 +13,10 @@ No Electron, no Tauri, no WebView, no browser engine.
 [Download the latest release](https://github.com/mokargas/liltmd/releases/latest) | [Changelog](CHANGELOG.md)
 
 <p align="center">
-  <img src="docs/screenshots/light-visual.png" alt="LiltMD light theme: visual editor with outline sidebar" width="49%">
-  <img src="docs/screenshots/dark-visual.png" alt="LiltMD dark theme: visual editor" width="49%">
-  <img src="docs/screenshots/light-settings.png" alt="LiltMD settings: theme sets, interface scale and density" width="49%">
-  <img src="docs/screenshots/theme-gruvbox-dark.png" alt="LiltMD with the Gruvbox dark theme set" width="49%">
+  <img src="docs/screenshots/light-split.png" alt="Markdown source and rendered preview side by side with the outline open" width="49%">
+  <img src="docs/screenshots/dark-visual.png" alt="Inline math and display equations in the dark Visual editor" width="49%">
+  <img src="docs/screenshots/light-settings.png" alt="Appearance settings with Geist selected as the interface font" width="49%">
+  <img src="docs/screenshots/theme-gruvbox-dark.png" alt="Editing a table cell with row, column, and alignment controls in Gruvbox Dark" width="49%">
 </p>
 
 ## Highlights
@@ -27,7 +27,9 @@ No Electron, no Tauri, no WebView, no browser engine.
 - **Contextual WYSIWYG controls**: edit text, tables, code and math in place. Select text for formatting, type `/` for commands or drag a block handle to reorder. Edit unsupported syntax in Source.
 - **Dockable workspace**: drag, dock, split, resize, tab and detach panes; six built-in presets (Default, Source, Split, WYSIWYG, Writing, Reading), user presets, persistent layout and reset-to-default.
 - **File integrity**: drag-and-drop and native dialogs, recent files, atomic saves, crash-recovery snapshots, external-change detection with a conflict banner, unsaved-change protection and OS file associations.
-- **Bespoke design system with room to make it yours**: warm paper surfaces, ink typography and a soft sage green accent by default; seven built-in theme sets (LiltMD, Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub) plus bring-your-own JSON themes; independent light/dark designs; bundled Fira Sans, Spectral and IBM Plex Mono; choose the document typeface (Serif / Sans / Mono), document size, reading width and density, and scale the interface (80–130%) and its chrome density (Compact / Regular / Roomy).
+- **Appearance**: choose a light or dark theme from seven built-in sets (LiltMD, Solarized, Gruvbox, Nord, Catppuccin, Tokyo Night, GitHub) or load your own JSON themes. Set the interface font (Geist by default, Source Sans 3 or Fira Sans), scale (80–130%) and density (Compact / Regular / Roomy).
+- **Document typography**: choose a typeface, size, reading width, and density independently of the interface. The default is 16 px Spectral.
+- **Large documents**: LiltMD parses and searches large files in the background. Source draws long lines in sections, and large tables measure rows as you scroll. See the [benchmarks and limitations](docs/PERFORMANCE.md#37-background-parsing-and-bounded-layout).
 
 ## Quick start
 
@@ -82,13 +84,31 @@ cargo fmt --all -- --check
 | Distraction-free (focus) mode | `F11` or `Ctrl+Shift+M` |
 | Settings / keyboard help | `Ctrl+,` / `F1` |
 
-In **Settings**, use **Appearance** for themes, interface scale and density. Load custom themes from `<data dir>/themes/*.json`. Under **Typography & reading**, choose the document typeface, size and reading width. **Source editor** has its own font size, wrapping and line numbers. **Workspace** controls the toolbar and reduced motion.
+Document tabs sit below the menus. Select **+** to start a document, or middle-click a tab to close it. When tabs overflow, the row scrolls to show the document you select.
+
+In **Settings**, choose a category on the left or use the selector at the top in smaller windows.
+
+| To change | Go to | Font choices |
+| --- | --- | --- |
+| Menus, buttons, and panels | **Appearance > Interface font** | Geist (default), Source Sans 3, or Fira Sans |
+| Text in Visual and Preview | **Typography > Body typeface** | Serif (Spectral, default), Sans (Fira Sans), Mono (IBM Plex Mono), or Geist |
+| Text size in Source | **Editor** | Source uses IBM Plex Mono |
+
+Changing the interface font leaves your document typeface and Markdown untouched. **Appearance** also controls themes, scale, and density. Load custom themes from `<data dir>/themes/*.json`. Use **Workspace** to configure the toolbar and **Accessibility** to reduce motion.
 
 On macOS the Command key is used in place of Ctrl.
 
 **In the Visual editor:** click a heading or paragraph to edit it. Type `/` on an empty line, type to filter commands, then use the arrow keys and Enter to choose one. Drag a block handle or focus it and press `Alt+Up` or `Alt+Down` to reorder. In a table, click a cell to edit, use Tab or Enter to move between cells and Esc to finish. The table toolbar controls rows, columns and alignment.
 
 **Files:** drop files onto the window to open them. Saves are atomic (temp file + fsync + rename). Dirty documents are snapshotted to a recovery store every ~1.2 s and offered for restore after a crash. Changes made to the file by other programs are detected and surfaced with a non-destructive banner.
+
+### Updates
+
+On startup, LiltMD checks GitHub for a stable release if the last successful check was at least 24 hours ago or there hasn't been one yet. If a check fails, LiltMD waits at least an hour before trying again automatically. You can still check manually at any time. The request sends no document text, filenames, or user identifiers.
+
+In **Settings > Updates**, you can turn off automatic checks, check manually, or retry a failed check. You can also select **Help > Check for Updates…**. In narrow windows, look for **Help** under **More**.
+
+Select **Update available** in the status bar to review the release. **Later** hides the notice until you restart LiltMD. **Skip this version** hides it for that release only. **Download** opens the release page on GitHub. LiltMD never installs updates automatically.
 
 ## Repository layout
 
@@ -149,4 +169,4 @@ liltmd --help
 
 ## License
 
-LiltMD is released under the MIT License (see [LICENSE](LICENSE)). Bundled fonts (Fira Sans, Spectral, IBM Plex Mono) are licensed under the SIL Open Font License 1.1 and listed in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md), together with third-party crate licenses.
+LiltMD is released under the MIT License (see [LICENSE](LICENSE)). Bundled fonts (Geist, Source Sans 3, Fira Sans, Spectral, IBM Plex Mono) are licensed under the SIL Open Font License 1.1 and listed in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md), together with third-party crate licenses.

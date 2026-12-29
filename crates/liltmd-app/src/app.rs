@@ -25,6 +25,9 @@ use crate::views;
 use crate::widgets::{self, ButtonKind};
 use crate::workspace::{self, Pane, PresetChrome};
 
+mod search_worker;
+use search_worker::{SearchService, SearchText, SYNC_SEARCH_LIMIT};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarTab {
     Outline,
@@ -86,6 +89,14 @@ pub enum Modal {
     },
 }
 
+#[derive(Debug, Clone)]
+struct SearchPending {
+    doc_id: u64,
+    revision: u64,
+    query: SearchQuery,
+    generation: u64,
+}
+
 /// Find & replace state shared by the sidebar and dock pane.
 #[derive(Debug, Clone)]
 pub struct SearchUiState {
@@ -100,6 +111,10 @@ pub struct SearchUiState {
     pub dirty: bool,
     pub last_doc: Option<u64>,
     pub last_rev: u64,
+    pub searching: bool,
+    last_query: Option<SearchQuery>,
+    pending: Option<SearchPending>,
+    next_generation: u64,
     pub focus_requested: bool,
     pub replace_focus_requested: bool,
     pub show_replace: bool,
@@ -119,6 +134,10 @@ impl Default for SearchUiState {
             dirty: false,
             last_doc: None,
             last_rev: u64::MAX,
+            searching: false,
+            last_query: None,
+            pending: None,
+            next_generation: 1,
             focus_requested: false,
             replace_focus_requested: false,
             show_replace: true,
@@ -134,6 +153,21 @@ impl SearchUiState {
             whole_word: self.whole_word,
             regex: self.regex,
         }
+    }
+
+    fn same_query_fields(&self, query: &SearchQuery) -> bool {
+        self.query == query.pattern
+            && self.case_sensitive == query.case_sensitive
+            && self.whole_word == query.whole_word
+            && self.regex == query.regex
+    }
+
+    fn pending_matches(&self, doc_id: u64, revision: u64) -> bool {
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.doc_id == doc_id
+                && pending.revision == revision
+                && self.same_query_fields(&pending.query)
+        })
     }
 }
 
@@ -206,8 +240,10 @@ pub struct LiltMdApp {
     pub active_view: Option<Pane>,
     pub sync: SyncState,
     pub parse_service: ParseService,
+    pub search_service: SearchService,
     pub snapshots: SnapshotService,
     pub recovery: RecoveryStore,
+    recovery_scan: Option<crossbeam_channel::Receiver<Vec<RecoverySnapshot>>>,
     pub sidebar_visible: bool,
     pub sidebar_tab: SidebarTab,
     pub toolbar_visible: bool,
@@ -215,7 +251,13 @@ pub struct LiltMdApp {
     pub focus_mode: bool,
     pub(crate) focus_cue: Option<(Pane, f64)>,
     pub settings_open: bool,
+    pub(crate) focus_before_settings: Option<Id>,
     pub about_open: bool,
+    pub updates: crate::updates::Updates,
+    pub update_open: bool,
+    pub update_feedback: Option<String>,
+    pub deferred_update: Option<semver::Version>,
+    manual_check: bool,
     pub shortcuts_open: bool,
     pub search: SearchUiState,
     pub modal: Option<Modal>,
@@ -234,7 +276,6 @@ pub struct LiltMdApp {
     source_atlas_probe: Option<Arc<egui::Galley>>,
     pub last_doc_id: Option<u64>,
     pub pending_sidebar_focus: bool,
-    pub bench_edits_started: bool,
     pub bench_parse_samples: Vec<f32>,
     pub bench_latency_samples: Vec<f32>,
     pub bench_edit_rev: u64,
@@ -254,7 +295,7 @@ impl LiltMdApp {
         startup_files: Vec<PathBuf>,
         automation: Option<Automation>,
     ) -> Self {
-        fonts::install(&cc.egui_ctx);
+        fonts::install_with_ui_font(&cc.egui_ctx, cfg.ui_font);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let auto = automation;
         if let Some(a) = &auto {
@@ -279,7 +320,7 @@ impl LiltMdApp {
         theme.apply_global(&cc.egui_ctx, &cfg.typography);
         let recovery = RecoveryStore::new(paths.recovery_dir.clone());
         let (custom_themes, theme_load_errors) = themes::load_custom_themes(&paths.themes_dir);
-        let parse_service = ParseService::start();
+        let parse_service = ParseService::start_with_repaint(&cc.egui_ctx);
         let snapshots = SnapshotService::start(recovery.clone());
 
         // Load layout: last session layout when it matches the active preset,
@@ -299,8 +340,10 @@ impl LiltMdApp {
             dock,
             sync: SyncState::default(),
             parse_service,
+            search_service: SearchService::new(),
             snapshots,
             recovery,
+            recovery_scan: None,
             sidebar_visible: chrome.sidebar_visible,
             sidebar_tab: if sidebar_find {
                 SidebarTab::Find
@@ -312,7 +355,13 @@ impl LiltMdApp {
             focus_mode: false,
             focus_cue: None,
             settings_open: false,
+            focus_before_settings: None,
             about_open: false,
+            updates: Default::default(),
+            update_open: false,
+            update_feedback: None,
+            deferred_update: None,
+            manual_check: false,
             shortcuts_open: false,
             search: SearchUiState::default(),
             modal: None,
@@ -331,7 +380,6 @@ impl LiltMdApp {
             source_atlas_probe: None,
             last_doc_id: None,
             pending_sidebar_focus: false,
-            bench_edits_started: false,
             bench_parse_samples: Vec::new(),
             bench_latency_samples: Vec::new(),
             bench_edit_rev: 0,
@@ -362,20 +410,15 @@ impl LiltMdApp {
 
         app.automation = auto;
         // Recovery snapshots needing attention (skipped in automation runs so
-        // screenshots and benchmarks are deterministic).
+        // screenshots and benchmarks are deterministic). Discovery and
+        // pruning run in one background pass so startup never blocks on
+        // reading or deserializing snapshot files.
         let is_automation = app.automation.is_some();
-        let now = now_ms();
         if !is_automation {
-            app.recovery.prune(now, 14 * 24 * 60 * 60 * 1000);
-            let snapshots: Vec<RecoverySnapshot> = app
-                .recovery
-                .list_snapshots()
-                .into_iter()
-                .filter(files::needs_recovery)
-                .collect();
-            if !snapshots.is_empty() {
-                app.recovery_prompts = snapshots;
+            if app.cfg.updates.due(crate::updates::now()) {
+                app.updates.start(&cc.egui_ctx);
             }
+            app.start_recovery_scan(&cc.egui_ctx);
         }
 
         app.startup_done = true;
@@ -699,6 +742,7 @@ impl LiltMdApp {
         self.snapshots.cancel(&doc.recovery_key);
         let _ = self.recovery.remove_snapshot(&doc.recovery_key);
         self.parse_service.forget(doc.doc.id);
+        self.cancel_search_for_doc(doc.doc.id);
         if self.docs.is_empty() {
             self.active = 0;
         } else if self.active > index {
@@ -937,31 +981,252 @@ impl LiltMdApp {
     }
 
     pub fn refresh_search(&mut self) {
+        self.refresh_search_inner(None);
+    }
+
+    pub fn refresh_search_in(&mut self, ctx: &egui::Context) {
+        self.refresh_search_inner(Some(ctx));
+    }
+
+    fn refresh_search_inner(&mut self, ctx: Option<&egui::Context>) {
         let Some(doc) = self.docs.get(self.active) else {
-            self.search.matches.clear();
-            return;
-        };
-        let rev = doc.doc.revision();
-        if !self.search.dirty
-            && self.search.last_doc == Some(doc.doc.id)
-            && self.search.last_rev == rev
-        {
-            return;
-        }
-        self.search.dirty = false;
-        self.search.last_doc = Some(doc.doc.id);
-        self.search.last_rev = rev;
-        let q = self.search.query();
-        if q.is_empty() {
+            if let Some(pending) = self.search.pending.take() {
+                self.search_service.forget(pending.doc_id);
+            }
+            self.search.searching = false;
+            self.search.dirty = false;
             self.search.matches.clear();
             self.search.error = None;
             self.search.active = 0;
+            self.search.last_doc = None;
+            self.search.last_rev = u64::MAX;
+            self.search.last_query = None;
+            return;
+        };
+        let doc_id = doc.doc.id;
+        let rev = doc.doc.revision();
+        let current = self.search.last_doc == Some(doc_id)
+            && self.search.last_rev == rev
+            && self
+                .search
+                .last_query
+                .as_ref()
+                .is_some_and(|q| self.search.same_query_fields(q));
+        let pending_current = self.search.pending_matches(doc_id, rev);
+        if let Some(old_doc) = self
+            .search
+            .pending
+            .as_ref()
+            .filter(|p| p.doc_id != doc_id)
+            .map(|p| p.doc_id)
+        {
+            self.search_service.forget(old_doc);
+            self.search.pending = None;
+            self.search.searching = false;
+        }
+        if pending_current {
+            self.search.dirty = false;
+            if let Some(ctx) = ctx {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
             return;
         }
-        let found = {
+        if current && !self.search.dirty {
+            return;
+        }
+        let len = doc.doc.len_bytes();
+        let q = self.search.query();
+        if let Some(pending) = self.search.pending.take() {
+            self.search_service.forget(pending.doc_id);
+        }
+        self.search.searching = false;
+        self.search.dirty = false;
+        self.search.matches.clear();
+        self.search.error = None;
+        self.search.last_doc = None;
+        self.search.last_rev = u64::MAX;
+        self.search.last_query = None;
+        if q.is_empty() {
+            self.search.active = 0;
+            self.search.last_doc = Some(doc_id);
+            self.search.last_rev = rev;
+            self.search.last_query = Some(q);
+            return;
+        }
+        if len <= SYNC_SEARCH_LIMIT {
+            let found = {
+                let text = Self::search_text(doc);
+                search::find_matches(&text, &q)
+            };
+            self.search.last_doc = Some(doc_id);
+            self.search.last_rev = rev;
+            self.search.last_query = Some(q);
+            match found {
+                Ok(matches) => {
+                    self.search.matches = matches;
+                    if self.search.active >= self.search.matches.len() {
+                        self.search.active = 0;
+                    }
+                }
+                Err(err) => {
+                    self.search.matches.clear();
+                    self.search.error = Some(err);
+                    self.search.active = 0;
+                }
+            }
+            return;
+        }
+        let text = if doc.parsed_is_current() {
+            SearchText::Shared(Arc::clone(&doc.parsed_text))
+        } else {
+            SearchText::Snapshot(doc.doc.text_snapshot())
+        };
+        let generation = self.search.next_generation.max(1);
+        self.search.next_generation = generation.wrapping_add(1).max(1);
+        self.search.pending = Some(SearchPending {
+            doc_id,
+            revision: rev,
+            query: q.clone(),
+            generation,
+        });
+        self.search.searching = true;
+        self.search_service
+            .request(doc_id, rev, generation, q, text);
+        if let Some(ctx) = ctx {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    pub fn poll_search(&mut self, ctx: &egui::Context) {
+        loop {
+            let result = match self.search_service.try_recv() {
+                Ok(result) => result,
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    let Some(pending) = &self.search.pending else {
+                        break;
+                    };
+                    search_worker::SearchResult {
+                        doc_id: pending.doc_id,
+                        revision: pending.revision,
+                        generation: pending.generation,
+                        result: Err("Search stopped. Change the query to try again.".into()),
+                    }
+                }
+            };
+            let Some(pending) = &self.search.pending else {
+                continue;
+            };
+            if result.doc_id != pending.doc_id
+                || result.revision != pending.revision
+                || result.generation != pending.generation
+            {
+                continue;
+            }
+            let valid = self.docs.get(self.active).is_some_and(|doc| {
+                doc.doc.id == pending.doc_id
+                    && doc.doc.revision() == pending.revision
+                    && self.search.same_query_fields(&pending.query)
+            });
+            if !valid {
+                continue;
+            }
+            let pending = self.search.pending.take().unwrap();
+            self.search.searching = false;
+            self.search.last_doc = Some(pending.doc_id);
+            self.search.last_rev = pending.revision;
+            self.search.last_query = Some(pending.query);
+            match result.result {
+                Ok(matches) => {
+                    self.search.matches = matches;
+                    self.search.error = None;
+                    if self.search.active >= self.search.matches.len() {
+                        self.search.active = 0;
+                    }
+                }
+                Err(err) => {
+                    self.search.matches.clear();
+                    self.search.error = Some(err);
+                    self.search.active = 0;
+                }
+            }
+            ctx.request_repaint();
+        }
+        if let Some(pending) = self.search.pending.as_ref() {
+            let valid = self.docs.get(self.active).is_some_and(|doc| {
+                doc.doc.id == pending.doc_id
+                    && doc.doc.revision() == pending.revision
+                    && self.search.same_query_fields(&pending.query)
+            });
+            if !valid {
+                if let Some(old) = self.search.pending.take() {
+                    self.search_service.forget(old.doc_id);
+                }
+                self.search.searching = false;
+                self.search.dirty = true;
+                ctx.request_repaint();
+            }
+        }
+        if self.search.searching {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn cancel_search_for_doc(&mut self, doc_id: u64) {
+        if self
+            .search
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.doc_id == doc_id)
+        {
+            self.search.pending = None;
+            self.search.searching = false;
+            self.search.dirty = true;
+        }
+        if self.search.last_doc == Some(doc_id) {
+            self.search.last_doc = None;
+            self.search.last_rev = u64::MAX;
+            self.search.last_query = None;
+            self.search.matches.clear();
+            self.search.error = None;
+            self.search.active = 0;
+        }
+        self.search_service.forget(doc_id);
+    }
+
+    fn ensure_search_current_for_edit(&mut self) -> bool {
+        let Some(doc) = self.docs.get(self.active) else {
+            return false;
+        };
+        let doc_id = doc.doc.id;
+        let rev = doc.doc.revision();
+        let current = self.search.last_doc == Some(doc_id)
+            && self.search.last_rev == rev
+            && self
+                .search
+                .last_query
+                .as_ref()
+                .is_some_and(|q| self.search.same_query_fields(q))
+            && self.search.pending.is_none()
+            && !self.search.dirty;
+        if current {
+            return true;
+        }
+        let q = self.search.query();
+        let found = if q.is_empty() {
+            Ok(Vec::new())
+        } else {
             let text = Self::search_text(doc);
             search::find_matches(&text, &q)
         };
+        if let Some(pending) = self.search.pending.take() {
+            self.search_service.forget(pending.doc_id);
+        }
+        self.search.searching = false;
+        self.search.dirty = false;
+        self.search.last_doc = Some(doc_id);
+        self.search.last_rev = rev;
+        self.search.last_query = Some(q);
         match found {
             Ok(matches) => {
                 self.search.matches = matches;
@@ -973,8 +1238,10 @@ impl LiltMdApp {
             Err(err) => {
                 self.search.matches.clear();
                 self.search.error = Some(err);
+                self.search.active = 0;
             }
         }
+        true
     }
 
     pub fn search_step(&mut self, forward: bool) {
@@ -1008,7 +1275,9 @@ impl LiltMdApp {
         if !self.can_edit() {
             return;
         }
-        self.refresh_search();
+        if !self.ensure_search_current_for_edit() {
+            return;
+        }
         let Some(doc) = self.docs.get(self.active) else {
             return;
         };
@@ -1068,7 +1337,22 @@ impl LiltMdApp {
             }
             Ok(None) => {}
             Err(err) => {
+                let identity = self
+                    .docs
+                    .get(self.active)
+                    .map(|doc| (doc.doc.id, doc.doc.revision()));
+                if let Some(pending) = self.search.pending.take() {
+                    self.search_service.forget(pending.doc_id);
+                }
+                self.search.searching = false;
+                self.search.matches.clear();
                 self.search.error = Some(err);
+                self.search.active = 0;
+                if let Some((doc_id, rev)) = identity {
+                    self.search.last_doc = Some(doc_id);
+                    self.search.last_rev = rev;
+                    self.search.last_query = Some(q);
+                }
             }
         }
     }
@@ -1077,7 +1361,97 @@ impl LiltMdApp {
     // Background work: parsing, recovery, external changes
     // ------------------------------------------------------------------
 
+    pub fn check_for_updates(&mut self, ctx: &egui::Context) {
+        if self.automation.is_none() && !self.manual_check {
+            self.manual_check = true;
+            self.update_feedback = None;
+            self.updates.start(ctx);
+            if !self.settings_open {
+                self.toast(ToastKind::Info, CHECKING_UPDATES);
+            }
+        }
+    }
+
+    fn finish_update_check(&mut self, result: Result<(), ()>) {
+        self.cfg_dirty = true;
+        let manual = std::mem::take(&mut self.manual_check);
+        if manual {
+            self.toasts.retain(|t| t.message != CHECKING_UPDATES);
+        }
+        let (kind, message) = match result {
+            Ok(()) if self.cfg.updates.available.is_some() => {
+                if manual {
+                    self.settings_open = false;
+                    self.update_open = true;
+                }
+                return;
+            }
+            Ok(()) => (ToastKind::Success, "LiltMD is up to date."),
+            Err(()) => (
+                ToastKind::Error,
+                "Could not check GitHub for updates. Try again later.",
+            ),
+        };
+        self.update_feedback = Some(message.to_owned());
+        if manual && !self.settings_open {
+            self.toast(kind, message);
+        }
+    }
+
+    const RECOVERY_MAX_AGE_MS: u64 = 14 * 24 * 60 * 60 * 1000;
+
+    fn start_recovery_scan(&mut self, ctx: &egui::Context) {
+        let now = now_ms();
+        let (tx, rx) = crossbeam_channel::unbounded::<Vec<RecoverySnapshot>>();
+        let store = self.recovery.clone();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("liltmd-recovery".into())
+            .spawn(move || {
+                let prompts = store.scan_and_prune(now, Self::RECOVERY_MAX_AGE_MS);
+                if tx.send(prompts).is_ok() {
+                    repaint.request_repaint();
+                }
+            });
+        match spawned {
+            Ok(_) => self.recovery_scan = Some(rx),
+            Err(err) => {
+                log::warn!("recovery scan worker failed to start: {err}");
+                let prompts = self.recovery.scan_and_prune(now, Self::RECOVERY_MAX_AGE_MS);
+                if !prompts.is_empty() {
+                    self.recovery_prompts = prompts;
+                }
+            }
+        }
+    }
+
+    fn poll_recovery_scan(&mut self) {
+        let result = self.recovery_scan.as_ref().map(|rx| rx.try_recv());
+        match result {
+            Some(Ok(mut prompts)) => {
+                self.recovery_scan = None;
+                if self.automation.is_none() {
+                    // Snapshots for tabs opened while the scan ran belong to
+                    // the live session, not a previous crash.
+                    prompts
+                        .retain(|snap| !self.docs.iter().any(|doc| doc.recovery_key == snap.key));
+                    if !prompts.is_empty() && self.recovery_prompts.is_empty() {
+                        self.recovery_prompts = prompts;
+                    }
+                }
+            }
+            Some(Err(crossbeam_channel::TryRecvError::Disconnected)) => {
+                self.recovery_scan = None;
+            }
+            Some(Err(crossbeam_channel::TryRecvError::Empty)) | None => {}
+        }
+    }
+
     pub fn poll_background(&mut self, ctx: &egui::Context) {
+        self.poll_recovery_scan();
+        if let Some(result) = self.updates.poll(&mut self.cfg.updates) {
+            self.finish_update_check(result);
+        }
         // Parse results.
         while let Some(result) = self.parse_service.try_recv() {
             let revision = result.revision;
@@ -1170,24 +1544,30 @@ impl LiltMdApp {
             }
             return;
         }
-        if (self.settings_open || self.about_open || self.shortcuts_open)
+        if self.about_open {
+            return; // The top modal owns Escape, even when opened from Settings.
+        }
+        if shortcut(ctx, cmd, Key::Comma) {
+            self.settings_open = !self.settings_open;
+            return;
+        }
+        // Let Settings and its popups handle Escape and navigation, not the editor.
+        if self.settings_open {
+            return;
+        }
+        if (self.shortcuts_open || self.update_open)
             && !egui::Popup::is_any_open(ctx)
             && shortcut(ctx, Modifiers::NONE, Key::Escape)
         {
-            if self.about_open {
-                self.about_open = false;
-            } else if self.shortcuts_open {
-                self.shortcuts_open = false;
+            if self.update_open {
+                self.update_open = false;
             } else {
-                self.settings_open = false;
+                self.shortcuts_open = false;
             }
             return;
         }
 
         // Always-available window shortcuts.
-        if shortcut(ctx, cmd, Key::Comma) {
-            self.settings_open = !self.settings_open;
-        }
         if shortcut(ctx, cmd, Key::Q) && !cfg!(target_os = "macos") {
             self.request_quit(ctx);
         }
@@ -1384,7 +1764,7 @@ impl LiltMdApp {
             return;
         }
         if !self.search.query.is_empty() {
-            self.refresh_search();
+            self.refresh_search_in(ui.ctx());
         }
         let doc = &self.docs[self.active];
         self.sync.selection.bind(
@@ -1716,6 +2096,8 @@ fn build_layout(cfg: &Config) -> (DockState<Pane>, PresetChrome) {
     workspace::build_preset(&cfg.active_preset)
 }
 
+const CHECKING_UPDATES: &str = "Checking for updates…";
+
 /// Check and consume a keyboard shortcut.
 pub fn shortcut(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> bool {
     let sc = KeyboardShortcut::new(modifiers, key);
@@ -1724,6 +2106,9 @@ pub fn shortcut(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> bool {
 
 #[cfg(test)]
 mod editor_interactions;
+
+#[cfg(test)]
+mod search_tests;
 
 #[cfg(test)]
 pub(crate) fn screenshot_app(ctx: &egui::Context, dir: &Path) -> LiltMdApp {
@@ -1956,6 +2341,13 @@ fn search_uses_current_text_while_large_parse_is_pending() {
     app.search.query = "needle".into();
     app.search.dirty = true;
     app.refresh_search();
+    assert!(app.search.searching);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.search.searching {
+        assert!(Instant::now() < deadline, "initial search timed out");
+        app.poll_search(&ctx);
+        std::thread::yield_now();
+    }
     let before = app.search.matches.len();
     assert_eq!(before, 60_000);
 
@@ -1965,6 +2357,12 @@ fn search_uses_current_text_while_large_parse_is_pending() {
     assert!(!app.docs[0].parsed_is_current());
     app.search.dirty = true;
     app.refresh_search();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.search.searching {
+        assert!(Instant::now() < deadline, "updated search timed out");
+        app.poll_search(&ctx);
+        std::thread::yield_now();
+    }
     assert_eq!(app.search.matches.len(), before + 1);
     assert_eq!(app.search.matches.last().unwrap().start, at + 1);
 }
@@ -2042,6 +2440,97 @@ fn preview_drag_copies_rendered_text_without_formatting_or_editing() {
         );
         assert_eq!(app.docs[0].doc.text(), markdown);
     }
+}
+
+#[test]
+fn settings_keeps_update_results_without_duplicate_notifications() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.settings_open = true;
+    app.manual_check = true;
+    app.finish_update_check(Err(()));
+    assert!(app
+        .update_feedback
+        .as_deref()
+        .unwrap_or_default()
+        .contains("Could not check"));
+    app.manual_check = true;
+    app.finish_update_check(Ok(()));
+    assert_eq!(
+        app.update_feedback.as_deref(),
+        Some("LiltMD is up to date.")
+    );
+    assert!(app.toasts.is_empty());
+    app.settings_open = false;
+    app.manual_check = true;
+    app.finish_update_check(Err(()));
+    assert_eq!(app.toasts.len(), 1);
+    app.cfg_dirty = false;
+    app.finish_update_check(Err(()));
+    assert!(app.cfg_dirty, "persist the automatic retry delay");
+    assert_eq!(app.toasts.len(), 1, "automatic failures stay quiet");
+}
+
+#[test]
+fn settings_keeps_keys_out_of_the_document_and_returns_focus() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.automation.as_mut().unwrap().frame = 1;
+    app.new_document();
+    let frame = |app: &mut LiltMdApp, events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100., 720.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        output.textures_delta.clear();
+        ctx.memory(|m| m.focused())
+    };
+    let key = |key, modifiers| {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    };
+    frame(&mut app, vec![]);
+    let before = frame(&mut app, vec![]).expect("new document has keyboard focus");
+    let mut open = key(Key::Comma, Modifiers::COMMAND);
+    open.push(egui::Event::Text("opening".into()));
+    frame(&mut app, open);
+    assert!(app.settings_open);
+    frame(&mut app, key(Key::N, Modifiers::COMMAND));
+    assert_eq!(app.docs.len(), 1);
+    frame(&mut app, vec![egui::Event::Text("hidden".into())]);
+    assert_eq!(app.docs[0].doc.text(), "");
+    for _ in 0..32 {
+        if let Some(id) = frame(&mut app, key(Key::Tab, Modifiers::NONE)) {
+            let layer = ctx.read_response(id).unwrap().layer_id;
+            assert_eq!(Some(layer), ctx.memory(|m| m.top_modal_layer()));
+        }
+    }
+    frame(&mut app, key(Key::Escape, Modifiers::NONE));
+    assert!(!app.settings_open);
+    assert_eq!(frame(&mut app, vec![]), Some(before));
+    frame(&mut app, vec![egui::Event::Text("back".into())]);
+    assert_eq!(app.docs[0].doc.text(), "back");
+    frame(&mut app, key(Key::Comma, Modifiers::COMMAND));
+    assert!(app.settings_open);
+    frame(&mut app, key(Key::Comma, Modifiers::COMMAND));
+    assert!(!app.settings_open);
+    assert_eq!(frame(&mut app, vec![]), Some(before));
+    frame(&mut app, key(Key::N, Modifiers::COMMAND));
+    assert_eq!(app.docs.len(), 2);
 }
 
 #[test]
@@ -2302,6 +2791,85 @@ fn source_select_all_replaces_the_entire_document() {
         }
         assert_eq!(app.docs[0].doc.text(), "new", "{lines} lines");
     }
+}
+
+#[test]
+fn automation_never_scans_or_prunes_recovery_drafts() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = RecoveryStore::new(dir.path().join("recovery"));
+    let snap = liltmd_core::files::make_snapshot(
+        "untitled-1".into(),
+        None,
+        "Draft".into(),
+        "unsaved".into(),
+        None,
+        true,
+    );
+    store.write_snapshot(&snap).unwrap();
+    let mut clean = snap.clone();
+    clean.key = "clean".into();
+    clean.dirty = false;
+    store.write_snapshot(&clean).unwrap();
+
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.poll_background(&ctx);
+    assert!(app.recovery_scan.is_none());
+    assert!(app.recovery_prompts.is_empty());
+    assert_eq!(store.list_snapshots().len(), 2);
+    app.quit_now(&ctx);
+    assert!(!dir.path().join("config.json").exists());
+}
+
+#[test]
+fn startup_recovery_scan_runs_in_background_without_restoring_drafts() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths {
+        data_dir: dir.path().to_owned(),
+        config_dir: dir.path().to_owned(),
+        config_file: dir.path().join("config.json"),
+        recovery_dir: dir.path().join("recovery"),
+        themes_dir: dir.path().join("themes"),
+    };
+    let snap = liltmd_core::files::make_snapshot(
+        "untitled-1".into(),
+        None,
+        "Draft".into(),
+        "unsaved".into(),
+        None,
+        true,
+    );
+    RecoveryStore::new(paths.recovery_dir.clone())
+        .write_snapshot(&snap)
+        .unwrap();
+    let mut app = LiltMdApp::new(
+        &eframe::CreationContext::_new_kittest(ctx.clone()),
+        paths,
+        Config {
+            theme: ThemeMode::Light,
+            updates: crate::updates::Preferences {
+                automatic: false,
+                ..Default::default()
+            },
+            ..Config::default()
+        },
+        vec![],
+        None,
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.recovery_prompts.is_empty() && Instant::now() < deadline {
+        app.poll_background(&ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(app.recovery_prompts, vec![snap.clone()]);
+    assert!(app.docs.is_empty(), "drafts are not restored automatically");
+    assert!(!dir.path().join("config.json").exists());
+    drop(app);
+    assert_eq!(
+        RecoveryStore::new(dir.path().join("recovery")).list_snapshots(),
+        vec![snap]
+    );
 }
 
 #[test]

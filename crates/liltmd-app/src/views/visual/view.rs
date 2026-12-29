@@ -175,6 +175,7 @@ pub fn show(
         handle_inline_enter(ui.ctx(), doc, parse_service, &mut view);
     }
     let rev = doc.doc.revision();
+    let loading = doc.initial_parse_pending();
     let current = active && doc.parsed_is_current();
     let mut parsed = Arc::clone(&doc.parsed);
     let pane_width = ui.available_width();
@@ -261,6 +262,7 @@ pub fn show(
     // example by undoing the last character or the whole document), reopen the
     // synthetic empty edit so the placeholder is live rather than a dead hint.
     if active
+        && !loading
         && parsed.blocks.is_empty()
         && active_edit_slot.is_none()
         && code_edit_slot.is_none()
@@ -290,6 +292,29 @@ pub fn show(
                 let mut y = top_pad;
 
                 if parsed.blocks.is_empty() {
+                    if loading {
+                        // Large file opened from disk: keep the empty-document
+                        // placeholder non-interactive until the worker parse lands.
+                        let galley = ui.painter().layout_no_wrap(
+                            "Loading document…".to_string(),
+                            FontId::new(
+                                rich::InlineBase::body(theme, typography, false).size,
+                                typography.body_italic_family(),
+                            ),
+                            p.text_tertiary,
+                        );
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(col_width, galley.size().y.max(28.0)),
+                            Sense::hover(),
+                        );
+                        ui.painter().galley(
+                            Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.0),
+                            galley,
+                            p.text_tertiary,
+                        );
+                        ui.add_space(90.0);
+                        return;
+                    }
                     // Empty document: show a click-to-write placeholder.
                     let is_editing = active_edit_slot.is_some();
                     if is_editing {
@@ -513,9 +538,11 @@ pub fn show(
                         Pos2::new(block_out.rect.left() - 30.0, block_out.rect.top() + 2.0),
                         Vec2::splat(22.0),
                     );
-                    let handle = ui.interact(handle_rect, handle_id(i), Sense::click_and_drag())
-                        .on_hover_cursor(CursorIcon::Grab)
-                        .on_hover_text("Drag to move, click for block actions, or use Alt+Up/Down");
+                    let handle = widgets::tooltip(
+                        ui.interact(handle_rect, handle_id(i), Sense::click_and_drag())
+                            .on_hover_cursor(CursorIcon::Grab),
+                        "Drag to move, click for block actions, or use Alt+Up/Down",
+                    );
                     handle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Block {} actions", i + 1)));
                     let hov = handle.hovered() || handle.dragged() || handle.has_focus();
                     if hovered_now || hov || handle.clicked() || drag.as_ref().is_some_and(|d| d.from == i) {

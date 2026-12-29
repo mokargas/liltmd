@@ -28,6 +28,7 @@ mod settings_ui;
 mod sync;
 mod theme;
 mod themes;
+mod updates;
 mod views;
 mod widgets;
 mod workspace;

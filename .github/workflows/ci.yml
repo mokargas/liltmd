@@ -80,10 +80,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint with Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   build:
     name: Package (${{ matrix.os }})
@@ -152,6 +152,43 @@ jobs:
         shell: bash
         run: bash packaging/linux/package.sh
 
+      - name: Verify portable archive and installed files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $base = "dist/liltmd-$env:LILTMD_VERSION-windows-x64"
+          $setup = Get-Item -LiteralPath "$base-setup.exe"
+          if ($setup.VersionInfo.ProductVersion.Trim() -ne $env:LILTMD_VERSION) { throw 'Wrong installer version' }
+          $portable = Join-Path $env:RUNNER_TEMP portable
+          $installed = Join-Path $env:RUNNER_TEMP installed
+          Expand-Archive -LiteralPath "$base.zip" -DestinationPath $portable
+          $flags = '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TASKS=""', "/DIR=`"$installed`""
+          $process = Start-Process -FilePath $setup.FullName -ArgumentList $flags -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exited with $($process.ExitCode)" }
+          python scripts/verify_package.py windows $env:LILTMD_VERSION $portable $installed
+
+      - name: Verify macOS archive and disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          tmp=$(mktemp -d)
+          ditto -x -k dist/liltmd-"$LILTMD_VERSION"-macos-*.zip "$tmp/zip"
+          hdiutil attach -readonly -nobrowse -mountpoint "$tmp/image" dist/liltmd-"$LILTMD_VERSION"-macos-*.dmg
+          trap 'hdiutil detach "$tmp/image"' EXIT
+          python3 scripts/verify_package.py macos "$LILTMD_VERSION" "$tmp/zip" "$tmp/image"
+
+      - name: Verify Linux tarball and Debian package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          tmp=$(mktemp -d)
+          base="liltmd-$LILTMD_VERSION-linux-x64"
+          deb="dist/liltmd_${LILTMD_VERSION}_amd64.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$LILTMD_VERSION"
+          dpkg-deb -x "$deb" "$tmp/deb"
+          tar -xzf "dist/$base.tar.gz" -C "$tmp"
+          python3 scripts/verify_package.py linux "$LILTMD_VERSION" "$tmp/$base" "$tmp/deb/usr"
+
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -177,54 +214,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Generate third-party license summary
+        shell: bash
         run: |
-          cargo metadata --format-version 1 --locked > metadata.json
-          python3 - <<'PY'
-          import collections
-          import json
-
-          with open("metadata.json", encoding="utf-8") as handle:
-              metadata = json.load(handle)
-
-          packages = sorted(
-              metadata["packages"],
-              key=lambda package: (package["name"].lower(), package["version"]),
-          )
-          license_counts = collections.Counter(
-              package.get("license") or "UNKNOWN" for package in packages
-          )
-
-          lines = [
-              "# Third-party license summary",
-              "",
-              "Generated from `Cargo.lock` with `cargo metadata --format-version 1 --locked`.",
-              f"Resolved packages: {len(packages)}",
-              "",
-              "## License counts",
-              "",
-              "| License expression | Packages |",
-              "| --- | ---: |",
-          ]
-          for expression, count in sorted(license_counts.items(), key=lambda item: (-item[1], item[0])):
-              lines.append(f"| {expression} | {count} |")
-
-          lines.extend(
-              [
-                  "",
-                  "## Packages",
-                  "",
-                  "| Package | Version | License |",
-                  "| --- | --- | --- |",
-              ]
-          )
-          for package in packages:
-              license_text = package.get("license") or "UNKNOWN"
-              lines.append(f"| {package['name']} | {package['version']} | {license_text} |")
-
-          with open("third-party-licenses.md", "w", encoding="utf-8") as handle:
-              handle.write("\n".join(lines) + "\n")
-          PY
-          rm -f metadata.json
+          cargo metadata --format-version 1 --locked | python3 scripts/check_licenses.py > third-party-licenses.md
 
       - name: Upload license summary
         uses: actions/upload-artifact@v4
@@ -250,6 +242,10 @@ jobs:
           pattern: liltmd-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+          path: dist
       - name: Verify downloads and extract release notes
         env:
           VERSION: ${{ needs.check.outputs.version }}
@@ -262,7 +258,8 @@ jobs:
                       liltmd-"$VERSION"-linux-x64.tar.gz liltmd_"$VERSION"_amd64.deb; do
             test -s "$file" || { echo "Missing package: $file"; exit 1; }
           done
-          sha256sum liltmd* > SHA256SUMS
+          test -s third-party-licenses.md
+          sha256sum liltmd* third-party-licenses.md > SHA256SUMS
       - name: Publish packages and checksums
         env:
           GH_TOKEN: ${{ github.token }}
