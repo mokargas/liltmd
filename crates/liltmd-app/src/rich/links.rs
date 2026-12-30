@@ -238,7 +238,7 @@ pub(crate) fn interact(
         link_at(galley, origin, pos, links)
     };
     if pressed && !shift && (response.hovered() || response.is_pointer_button_down_on()) {
-        let hit = press_origin.or(pointer).and_then(&actionable_at);
+        let hit = press_origin.or(pointer).and_then(actionable_at);
         ui.ctx().data_mut(|d| d.insert_temp(press_id, hit));
     }
     let hovered = if shift || down {
@@ -246,7 +246,7 @@ pub(crate) fn interact(
     } else {
         pointer
             .filter(|_| response.hovered() || response.contains_pointer())
-            .and_then(&actionable_at)
+            .and_then(actionable_at)
     };
     if let Some(index) = hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -275,7 +275,7 @@ pub(crate) fn interact(
             .ctx()
             .data_mut(|d| d.remove_temp::<Option<usize>>(press_id))
             .flatten();
-        let released_link = pointer.and_then(&actionable_at);
+        let released_link = pointer.and_then(actionable_at);
         if let Some(index) = released_link.filter(|index| Some(*index) == pressed_link) {
             return Some(links[index].dest.clone());
         }

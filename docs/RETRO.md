@@ -9,6 +9,7 @@
 - Preview underlined links it could not open. It now checks the destination before styling the label and opens relative Markdown links in the editor.
 - A second drag or a fast drag could highlight text without showing **Copy** and **Find**. Preview now clears the previous selection on a new press unless you hold Shift. It also records the final pointer position on release.
 - Long jumps could land past the heading. Preview now waits for the destination's outline, measures the space between blocks, and corrects the scroll offset after layout.
+- Clippy 1.101 in CI flagged three needless borrows that 1.100 missed locally. Preview now passes the link hit-test closure directly to `and_then` for press, hover and release.
 
 ## 0.4.0 release checks
 
