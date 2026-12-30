@@ -1,12 +1,12 @@
 ; LiltMD - Inno Setup installer script
-; Build with:  ISCC.exe /DLiltMDVersion=0.4.0 packaging\windows\liltmd.iss
+; Build with:  ISCC.exe /DLiltMDVersion=0.5.0 packaging\windows\liltmd.iss
 ; Or via:      pwsh packaging\windows\build-installer.ps1
 ;
 ; Paths in this script are relative to this file's directory
 ; (packaging\windows\), so it can be compiled from any working directory.
 
 #ifndef LiltMDVersion
-#define LiltMDVersion "0.4.0"
+#define LiltMDVersion "0.5.0"
 #endif
 #define LiltMDPublisher "LiltMD Contributors"
 #define LiltMDUrl "https://github.com/mokargas/liltmd"

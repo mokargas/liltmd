@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/liltmd-core", "crates/liltmd-render", "crates/liltmd-app"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"

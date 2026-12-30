@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0] - 2026-12-30
+
+### Added
+
+- Follow links in Preview to jump to a heading or open a nearby Markdown file. A link like `guide.md#setup` takes you to the heading in `guide.md`. If the file is already open, LiltMD reuses its tab.
+- Preview opens web and email links in your default apps. It sends local `file:///` links for GIF, PNG, JPEG, WebP, MP4, and WebM files to your browser. Links to programs and network shares stay inactive.
+- Select text in Preview and choose **Copy** to copy the rendered text or **Find** to search for it. Drag across a link without opening it, or Shift-click to extend the selection.
+- Right-click a document tab to close it, all tabs, or the tabs to its left or right. LiltMD prompts you for each unsaved document. Choose **Cancel** or press `Esc` to leave the remaining tabs open.
+
+### Changed
+
+- Document tabs now sit above the menus. Document and pane tabs share the same height and padding. A full-width underline marks the active tab.
+
+### Fixed
+
+- Preview no longer scrolls past the target heading on long jumps.
+- After a fast drag or a second selection in Preview, **Copy** and **Find** use the latest selection.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

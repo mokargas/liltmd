@@ -31,6 +31,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-30">
+      <description>
+        <p>Follow links in Preview and copy or search for selected text. Right-click a document tab to close several tabs at once. LiltMD asks about each unsaved document before closing it.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-29">
       <description>
         <p>Adds a menu bar and separate document tabs, Geist and Source Sans 3 interface fonts, a redesigned Settings dialog, faster large-document editing and background Find, and optional update checks.</p>

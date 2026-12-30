@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "liltmd-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "crossbeam-channel",
  "dirs",
@@ -2127,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "liltmd-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "comrak",
  "dirs",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "liltmd-render"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "egui",
 ]
