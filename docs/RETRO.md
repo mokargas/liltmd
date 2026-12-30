@@ -1,7 +1,11 @@
 # Retrospective
 
-## Preview
+## Document tabs and Preview
 
+- The file tab strip drew a second line above the separator that egui already draws. The tabs now reach the panel separator, and the active underline spans the full tab width.
+- Pane tabs kept an inset underline and fixed padding after the file tabs changed. Both now use the same underline and strip height. The dock derives its top padding from the file tab layout.
+- A single view could have an underline but no selected background until the dock gained focus. The active document view now gets the same highlight as the active file tab before the first click.
+- Closing several tabs shifts their indices. The close queue tracks document IDs through save prompts and retries, so it cannot close a neighbour by mistake.
 - Preview underlined links it could not open. It now checks the destination before styling the label and opens relative Markdown links in the editor.
 - A second drag or a fast drag could highlight text without showing **Copy** and **Find**. Preview now clears the previous selection on a new press unless you hold Shift. It also records the final pointer position on release.
 - Long jumps could land past the heading. Preview now waits for the destination's outline, measures the space between blocks, and corrects the scroll offset after layout.

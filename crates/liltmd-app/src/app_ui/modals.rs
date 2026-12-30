@@ -37,6 +37,7 @@ fn cancel(ui: &mut Ui, theme: &Theme, opening: bool) -> bool {
 
 impl LiltMdApp {
     pub(crate) fn cancel_modal(&mut self) {
+        self.cancel_pending_close();
         self.modal = match self.modal.take() {
             Some(Modal::ReplacePreset {
                 from: Some(from),
@@ -82,23 +83,27 @@ impl LiltMdApp {
                 let mut keep = true;
                 let mut cancelled = false;
                 match &mut modal {
-                    Modal::ConfirmCloseDoc { index } => {
-                        let Some(doc) = self.docs.get(*index) else { return; };
+                    Modal::ConfirmCloseDoc { doc_id } => {
+                        let Some(index) = self.docs.iter().position(|doc| doc.doc.id == *doc_id) else {
+                            self.finish_close_doc(*doc_id);
+                            return;
+                        };
+                        let title = self.docs[index].title.clone();
                         widgets::dialog_title(ui, &theme, "Save changes before closing?");
                         scroll_details(ui, |ui| {
-                            detail(ui, &theme, format!("If you discard your changes, edits to “{}” will be lost.", doc.title));
+                            detail(ui, &theme, format!("If you discard your changes, edits to “{title}” will be lost."));
                         });
                         footer(ui, &theme, |ui| {
                             if widgets::button(ui, &theme, "Save", None, ButtonKind::Primary).clicked() {
-                                if let Some(path) = self.save_path(*index) {
+                                let path = self.save_path(index);
+                                if self.save_chosen_document(index, path, AfterSave::Close).is_some() {
                                     keep = false;
-                                    self.save_document(*index, &path, AfterSave::Close);
                                 }
                             }
                             cancelled = cancel(ui, &theme, opening);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if widgets::button(ui, &theme, "Discard", None, ButtonKind::Danger).clicked() {
-                                    self.remove_doc(*index);
+                                    self.finish_close_doc(*doc_id);
                                     keep = false;
                                 }
                             });
@@ -137,9 +142,9 @@ impl LiltMdApp {
                             let destination = if retry.clicked() { Some(path.clone()) } else if save_as.clicked() {
                                 self.choose_save_path(index)
                             } else { None };
-                            if let Some(dest) = destination {
+                            if let Some(saved) = self.save_chosen_document(index, destination, *after) {
                                 keep = false;
-                                if self.save_document(index, &dest, *after) && *after == AfterSave::Quit {
+                                if saved && *after == AfterSave::Quit {
                                     self.save_all_and_quit(ctx);
                                 }
                             }

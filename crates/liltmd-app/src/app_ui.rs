@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, Ui, Vec2,
+    self, Align, Align2, Color32, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
+    Stroke, Ui, Vec2,
 };
 use egui_dock::{DockArea, DockState};
 use liltmd_core::files::RecoverySnapshot;

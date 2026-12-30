@@ -116,7 +116,7 @@ target\debug\liltmd.exe --screenshot tabs.png --theme dark --demo default --widt
 target\debug\liltmd.exe --screenshot preview.png --theme dark --demo default --preset wysiwyg --click '1020,380'
 ```
 
-Check that **File** opens its menu. In Settings, Tab should stay inside the dialog and Ctrl+N should not open a document. In the tabs capture, the last tab and **+** should be visible below the menus. Clicking Preview should show **Preview active** and **Select text to copy**.
+Check that **File** opens its menu. In Settings, Tab should stay inside the dialog and Ctrl+N should not open a document. In the tabs capture, the last tab and **+** should be visible above the menus. Clicking Preview should show **Preview active** and **Select text to copy**.
 
 `--click` accepts semicolon-separated `x,y` pairs. Set `--click-frame <n>` to schedule the first click (default frame 30). Clicks run before `--keys` and `--type`.
 

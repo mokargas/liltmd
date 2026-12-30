@@ -1,5 +1,27 @@
 use super::*;
-use crate::app::{painted_text, screenshot_app};
+use crate::app::{painted_text, screenshot_app, AfterSave};
+
+fn doc_ids(app: &LiltMdApp) -> Vec<u64> {
+    app.docs.iter().map(|doc| doc.doc.id).collect()
+}
+
+fn push_clean(app: &mut LiltMdApp) -> u64 {
+    app.new_document();
+    app.active_doc().unwrap().doc.id
+}
+
+fn push_dirty(app: &mut LiltMdApp, content: &str) -> u64 {
+    app.new_document();
+    crate::commands::set_document_content(app, content);
+    app.active_doc().unwrap().doc.id
+}
+
+fn push_dirty_file(app: &mut LiltMdApp, path: &std::path::Path, content: &str) -> u64 {
+    std::fs::write(path, "old").unwrap();
+    app.open_path(path, true).unwrap();
+    crate::commands::set_document_content(app, content);
+    app.active_doc().unwrap().doc.id
+}
 
 fn frame(app: &mut LiltMdApp, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
     let input = egui::RawInput {
@@ -223,4 +245,194 @@ fn closing_an_unedited_file_does_not_erase_a_deferred_draft() {
     app.open_path(&path, true).unwrap();
     app.close_active_doc();
     assert_eq!(app.recovery.list_snapshots(), vec![snap]);
+}
+
+#[test]
+fn closing_clean_range_only_removes_targets_and_keeps_active_tab() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    push_clean(&mut app);
+    push_clean(&mut app);
+    let c = push_clean(&mut app);
+    let d = push_clean(&mut app);
+    app.switch_doc(2);
+    app.request_close_docs(0..2);
+    assert_eq!(doc_ids(&app), vec![c, d]);
+    assert_eq!(app.active_doc().unwrap().doc.id, c);
+    assert!(app.modal.is_none());
+    assert!(!app.allow_close);
+}
+
+#[test]
+fn closing_range_never_closes_a_non_target_as_indices_shift() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    push_clean(&mut app);
+    let b = push_dirty(&mut app, "draft b");
+    let c = push_clean(&mut app);
+    let d = push_clean(&mut app);
+    app.switch_doc(3);
+    app.request_close_docs(0..3);
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    assert_eq!(doc_ids(&app), vec![b, c, d]);
+    click(&mut app, &ctx, "Discard");
+    assert_eq!(doc_ids(&app), vec![d]);
+    assert_eq!(app.active_doc().unwrap().doc.id, d);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn closing_range_confirms_each_dirty_target_and_cancel_stops_remaining() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    let a = push_clean(&mut app);
+    let b = push_dirty(&mut app, "one");
+    let c = push_clean(&mut app);
+    let d = push_dirty(&mut app, "three");
+    app.switch_doc(0);
+    app.request_close_docs(1..4);
+    assert_eq!(doc_ids(&app), vec![a, b, c, d]);
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    click(&mut app, &ctx, "Discard");
+    assert_eq!(doc_ids(&app), vec![a, d]);
+    assert!(app.docs[1].is_dirty());
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    click(&mut app, &ctx, "Cancel");
+    assert!(app.modal.is_none());
+    assert_eq!(doc_ids(&app), vec![a, d]);
+    assert_eq!(app.active_doc().unwrap().doc.id, a);
+}
+
+#[test]
+fn escape_after_partial_close_cancels_remaining_targets() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    push_clean(&mut app);
+    let b = push_dirty(&mut app, "draft b");
+    let c = push_clean(&mut app);
+    app.switch_doc(2);
+    app.request_close_docs(0..3);
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    key(&mut app, &ctx, "Escape");
+    assert!(app.modal.is_none());
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    assert!(app.docs[0].is_dirty());
+}
+
+#[test]
+fn closing_range_saves_dirty_targets_and_continues() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    let a = push_clean(&mut app);
+    let p1 = dir.path().join("one.md");
+    push_dirty_file(&mut app, &p1, "one draft");
+    let p2 = dir.path().join("two.md");
+    let c = push_dirty_file(&mut app, &p2, "two draft");
+    app.switch_doc(0);
+    app.request_close_docs(1..3);
+    click(&mut app, &ctx, "Save");
+    assert_eq!(std::fs::read_to_string(&p1).unwrap(), "one draft");
+    assert_eq!(doc_ids(&app), vec![a, c]);
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    click(&mut app, &ctx, "Save");
+    assert_eq!(std::fs::read_to_string(&p2).unwrap(), "two draft");
+    assert_eq!(doc_ids(&app), vec![a]);
+    assert!(app.modal.is_none());
+    assert_eq!(app.active_doc().unwrap().doc.id, a);
+}
+
+#[test]
+fn retrying_a_failed_save_continues_closing_the_range() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    push_clean(&mut app);
+    let b = push_dirty(&mut app, "first draft");
+    let bad = dir.path().join("bad.md");
+    std::fs::create_dir(&bad).unwrap();
+    app.docs[1].doc.path = Some(bad.clone());
+    let p2 = dir.path().join("two.md");
+    let c = push_dirty_file(&mut app, &p2, "two draft");
+    app.switch_doc(0);
+    app.request_close_docs(0..3);
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    click(&mut app, &ctx, "Save");
+    assert!(matches!(app.modal, Some(Modal::SaveFailed { .. })));
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    assert!(app.docs[0].is_dirty());
+    std::fs::remove_dir(&bad).unwrap();
+    click(&mut app, &ctx, "Retry");
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), "first draft");
+    assert_eq!(doc_ids(&app), vec![c]);
+    assert!(app.docs[0].is_dirty());
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    click(&mut app, &ctx, "Discard");
+    assert!(app.docs.is_empty());
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn cancelling_save_failure_keeps_remaining_targets_open() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    push_clean(&mut app);
+    let b = push_dirty(&mut app, "first draft");
+    let bad = dir.path().join("bad.md");
+    std::fs::create_dir(&bad).unwrap();
+    app.docs[1].doc.path = Some(bad);
+    let c = push_clean(&mut app);
+    app.switch_doc(0);
+    app.request_close_docs(0..3);
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    click(&mut app, &ctx, "Save");
+    assert!(matches!(app.modal, Some(Modal::SaveFailed { .. })));
+    click(&mut app, &ctx, "Cancel");
+    assert!(app.modal.is_none());
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    assert!(app.docs[0].is_dirty());
+    assert!(!app.allow_close);
+}
+
+#[test]
+fn cancelling_save_as_does_not_close_or_advance_the_range() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    let a = push_dirty(&mut app, "draft");
+    let b = push_clean(&mut app);
+    app.request_close_docs(0..2);
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    assert_eq!(doc_ids(&app), vec![a, b]);
+    assert_eq!(app.save_chosen_document(0, None, AfterSave::Close), None);
+    assert!(matches!(app.modal, Some(Modal::ConfirmCloseDoc { .. })));
+    assert_eq!(doc_ids(&app), vec![a, b]);
+    assert!(app.docs[0].is_dirty());
+}
+
+#[test]
+fn cancelling_save_as_from_save_failure_keeps_documents_open() {
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    push_clean(&mut app);
+    let b = push_dirty(&mut app, "first draft");
+    let bad = dir.path().join("bad.md");
+    std::fs::create_dir(&bad).unwrap();
+    app.docs[1].doc.path = Some(bad);
+    let c = push_clean(&mut app);
+    app.switch_doc(0);
+    app.request_close_docs(0..3);
+    click(&mut app, &ctx, "Save");
+    assert!(matches!(app.modal, Some(Modal::SaveFailed { .. })));
+    assert_eq!(app.save_chosen_document(0, None, AfterSave::Close), None);
+    assert!(matches!(app.modal, Some(Modal::SaveFailed { .. })));
+    assert_eq!(doc_ids(&app), vec![b, c]);
+    assert!(app.docs[0].is_dirty());
 }

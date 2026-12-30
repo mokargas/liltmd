@@ -58,7 +58,7 @@ pub enum AfterSave {
 
 pub enum Modal {
     ConfirmCloseDoc {
-        index: usize,
+        doc_id: u64,
     },
     ConfirmQuit,
     SavePreset {
@@ -189,12 +189,36 @@ impl TabViewer for Viewer<'_> {
         } else {
             tab.title()
         };
-        let mut text = RichText::new(title);
-        if self.app.active_view == Some(*tab) {
-            text = text.color(self.app.theme.palette.accent_text);
-        }
-        text.font(FontId::new(fonts::fs(12.5), fonts::ui_medium()))
+        let selected = self.app.active_view == Some(*tab);
+        RichText::new(title)
+            .font(workspace::tab_font(selected))
+            .color(workspace::tab_style(&self.app.theme, selected, false).text_color)
             .into()
+    }
+
+    fn tab_style_override(
+        &self,
+        tab: &Pane,
+        style: &egui_dock::TabStyle,
+    ) -> Option<egui_dock::TabStyle> {
+        // A single view can be active before the dock has a focused leaf.
+        (self.app.active_view == Some(*tab)).then(|| egui_dock::TabStyle {
+            active: style.focused.clone(),
+            active_with_kb_focus: style.focused_with_kb_focus.clone(),
+            ..style.clone()
+        })
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Pane, response: &egui::Response) {
+        if self.app.active_view == Some(*tab) {
+            let painter = response
+                .ctx
+                .layer_painter(response.layer_id)
+                .with_clip_rect(response.interact_rect);
+            // egui_dock draws its one-pixel divider inside the tab bounds.
+            let bottom = response.rect.bottom() - response.ctx.pixels_per_point().recip();
+            workspace::tab_indicator(&painter, &self.app.theme, response.rect.with_max_y(bottom));
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
@@ -235,6 +259,7 @@ pub struct LiltMdApp {
     pub theme_load_errors: Vec<String>,
     pub docs: Vec<OpenDoc>,
     pub active: usize,
+    pending_close: VecDeque<u64>,
     pub dock: DockState<Pane>,
     // DockArea temporarily owns the dock while it renders the panes.
     pub active_view: Option<Pane>,
@@ -338,6 +363,7 @@ impl LiltMdApp {
             theme_load_errors,
             docs: Vec::new(),
             active: 0,
+            pending_close: VecDeque::new(),
             active_view: workspace::document_view(&dock, None),
             dock,
             sync: SyncState::default(),
@@ -695,6 +721,7 @@ impl LiltMdApp {
     }
 
     pub(crate) fn save_document(&mut self, index: usize, path: &Path, after: AfterSave) -> bool {
+        let doc_id = self.docs[index].doc.id;
         let doc = &mut self.docs[index];
         self.snapshots.cancel(&doc.recovery_key);
         if let Err(err) = doc.save_to(path, &self.recovery) {
@@ -718,21 +745,64 @@ impl LiltMdApp {
                 let title = doc.title.clone();
                 self.toast(ToastKind::Success, format!("Saved {title}"));
             }
-            AfterSave::Close => self.remove_doc(index),
+            AfterSave::Close => self.finish_close_doc(doc_id),
             AfterSave::Quit => {}
         }
         true
     }
 
+    pub(crate) fn save_chosen_document(
+        &mut self,
+        index: usize,
+        path: Option<PathBuf>,
+        after: AfterSave,
+    ) -> Option<bool> {
+        let path = path?;
+        Some(self.save_document(index, &path, after))
+    }
+
     pub fn request_close_doc(&mut self, index: usize) {
-        if index >= self.docs.len() {
+        if index < self.docs.len() {
+            self.request_close_docs(index..index + 1);
+        }
+    }
+
+    pub fn request_close_docs(&mut self, range: std::ops::Range<usize>) {
+        let len = self.docs.len();
+        let start = range.start.min(len);
+        let end = range.end.min(len);
+        if start >= end {
             return;
         }
-        if self.docs[index].is_dirty() {
-            self.modal = Some(Modal::ConfirmCloseDoc { index });
-        } else {
+        self.pending_close = self.docs[start..end].iter().map(|doc| doc.doc.id).collect();
+        self.advance_close_docs();
+    }
+
+    fn advance_close_docs(&mut self) {
+        while let Some(doc_id) = self.pending_close.front().copied() {
+            let Some(index) = self.docs.iter().position(|doc| doc.doc.id == doc_id) else {
+                self.pending_close.pop_front();
+                continue;
+            };
+            if self.docs[index].is_dirty() {
+                self.modal = Some(Modal::ConfirmCloseDoc { doc_id });
+                return;
+            }
+            self.pending_close.pop_front();
             self.remove_doc(index);
         }
+    }
+
+    pub(crate) fn finish_close_doc(&mut self, doc_id: u64) {
+        self.pending_close.retain(|&id| id != doc_id);
+        if let Some(index) = self.docs.iter().position(|doc| doc.doc.id == doc_id) {
+            self.remove_doc(index);
+        }
+        self.advance_close_docs();
+    }
+
+    pub(crate) fn cancel_pending_close(&mut self) {
+        self.pending_close.clear();
     }
 
     pub fn remove_doc(&mut self, index: usize) {

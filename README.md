@@ -84,7 +84,7 @@ cargo fmt --all -- --check
 | Distraction-free (focus) mode | `F11` or `Ctrl+Shift+M` |
 | Settings / keyboard help | `Ctrl+,` / `F1` |
 
-Document tabs sit below the menus. Select **+** to start a document, or middle-click a tab to close it. When tabs overflow, the row scrolls to show the document you select.
+Document tabs sit above the menus. Select **+** to start a document, or middle-click a tab to close it. Right-click a tab to close it, all tabs, or the tabs to its left or right. LiltMD asks about each unsaved document. **Cancel** stops the remaining closes. When tabs overflow, the row scrolls to show the document you select.
 
 In **Preview**, click a web or email link to open it, or a heading link to jump within the document. A link like `guide.md#setup` opens the Markdown file in a tab and jumps to the heading. Relative links work in the saved document's folder and its subfolders.
 

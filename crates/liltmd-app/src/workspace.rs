@@ -122,6 +122,44 @@ pub fn build_preset(name: &str) -> (DockState<Pane>, PresetChrome) {
     (dock, chrome)
 }
 
+pub fn tab_style(theme: &Theme, selected: bool, hovered: bool) -> TabInteractionStyle {
+    let p = &theme.palette;
+    let (bg_fill, text_color) = if selected {
+        (p.accent_soft, p.accent_text)
+    } else if hovered {
+        (p.bg_hover, p.text_primary)
+    } else {
+        (egui::Color32::TRANSPARENT, p.text_secondary)
+    };
+    let mut corner_radius = theme.radius(theme.metrics.radius_md);
+    corner_radius.sw = 0;
+    corner_radius.se = 0;
+    TabInteractionStyle {
+        outline_color: egui::Color32::TRANSPARENT,
+        corner_radius,
+        bg_fill,
+        text_color,
+    }
+}
+
+pub fn tab_font(selected: bool) -> egui::FontId {
+    use crate::fonts;
+    let family = if selected {
+        fonts::ui_semibold()
+    } else {
+        fonts::ui_medium()
+    };
+    egui::FontId::new(fonts::fs(12.5), family)
+}
+
+pub fn tab_indicator(painter: &egui::Painter, theme: &Theme, rect: egui::Rect) {
+    painter.rect_filled(
+        rect.with_min_y(rect.bottom() - 2.0),
+        0.0,
+        theme.palette.accent,
+    );
+}
+
 /// Build the egui_dock style from the LiltMD theme.
 pub fn dock_style(theme: &Theme) -> DockStyle {
     let p = &theme.palette;
@@ -131,25 +169,24 @@ pub fn dock_style(theme: &Theme) -> DockStyle {
     style.main_surface_border_rounding = egui::CornerRadius::ZERO;
 
     style.tab_bar.bg_fill = p.bg_editor;
-    style.tab_bar.height = 32.0 * theme.unit();
-    style.tab_bar.inner_margin = Margin::symmetric(6, 2);
+    style.tab_bar.height = theme.tab_height();
+    // File tab controls are centred in the strip above its 1-point separator.
+    let top = (theme.tab_height() - 1.0 - theme.control_height()) / 2.0;
+    style.tab_bar.inner_margin = Margin {
+        top: top.round() as i8,
+        ..Margin::symmetric(6, 0)
+    };
     style.tab_bar.hline_color = p.border_subtle;
     style.tab_bar.fill_tab_bar = false;
     style.tab_bar.corner_radius = egui::CornerRadius::ZERO;
     style.tab_bar.show_scroll_bar_on_overflow = false;
 
-    let interaction = |bg: egui::Color32, text: egui::Color32, radius: u8| TabInteractionStyle {
-        outline_color: egui::Color32::TRANSPARENT,
-        corner_radius: theme.radius(radius),
-        bg_fill: bg,
-        text_color: text,
-    };
-    style.tab.active = interaction(p.bg_editor, p.text_secondary, 0);
-    style.tab.inactive = interaction(egui::Color32::TRANSPARENT, p.text_secondary, 0);
-    style.tab.hovered = interaction(p.bg_hover, p.text_primary, 0);
-    style.tab.focused = interaction(p.accent_soft, p.accent_text, 5);
-    style.tab.inactive_with_kb_focus = interaction(p.bg_hover, p.text_primary, 0);
-    style.tab.active_with_kb_focus = interaction(p.bg_editor, p.text_primary, 0);
+    style.tab.inactive = tab_style(theme, false, false);
+    style.tab.active = style.tab.inactive.clone();
+    style.tab.hovered = tab_style(theme, false, true);
+    style.tab.focused = tab_style(theme, true, false);
+    style.tab.inactive_with_kb_focus = style.tab.hovered.clone();
+    style.tab.active_with_kb_focus = style.tab.hovered.clone();
     style.tab.focused_with_kb_focus = style.tab.focused.clone();
     style.tab.hline_below_active_tab_name = true;
     style.tab.spacing = 2.0;
