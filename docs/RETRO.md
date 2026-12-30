@@ -1,5 +1,11 @@
 # Retrospective
 
+## Preview
+
+- Preview underlined links it could not open. It now checks the destination before styling the label and opens relative Markdown links in the editor.
+- A second drag or a fast drag could highlight text without showing **Copy** and **Find**. Preview now clears the previous selection on a new press unless you hold Shift. It also records the final pointer position on release.
+- Long jumps could land past the heading. Preview now waits for the destination's outline, measures the space between blocks, and corrects the scroll offset after layout.
+
 ## 0.4.0 release checks
 
 - The Fira Sans bold italic family pointed to a missing face. It now uses the bundled Medium Italic face. A test checks that every family's primary face exists for each interface font.

@@ -31,7 +31,7 @@ struct MenuWidths {
 }
 
 impl LiltMdApp {
-    pub(super) fn menu_popup_frame(&self) -> egui::Frame {
+    pub(crate) fn menu_popup_frame(&self) -> egui::Frame {
         let p = self.theme.palette;
         egui::Frame::new()
             .fill(p.bg_elevated)

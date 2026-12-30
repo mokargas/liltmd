@@ -20,6 +20,7 @@ use crate::fonts;
 use crate::theme::{Theme, TypographySettings};
 use crate::widgets;
 
+pub(crate) mod links;
 pub(crate) mod table;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -646,6 +647,7 @@ pub fn inline_job(
         hide_markers,
         None,
         None,
+        None,
     )
 }
 
@@ -674,6 +676,7 @@ pub fn inline_job_mapped(
         hide_markers,
         Some(&mut map),
         None,
+        None,
     );
     (job, map)
 }
@@ -698,7 +701,118 @@ fn inline_job_with_marks(
         hide_markers,
         None,
         marks,
+        None,
     )
+}
+
+fn inline_job_with_marks_and_links(
+    text: &str,
+    content: &Range<usize>,
+    theme: &Theme,
+    typo: &TypographySettings,
+    base: &InlineBase,
+    wrap_width: f32,
+    hide_markers: bool,
+    marks: Option<&SearchHighlights<'_>>,
+) -> (egui::text::LayoutJob, Vec<links::InlineLink>) {
+    let mut out = Vec::new();
+    let job = inline_job_impl(
+        text,
+        content,
+        theme,
+        typo,
+        base,
+        wrap_width,
+        hide_markers,
+        None,
+        marks,
+        Some(&mut out),
+    );
+    (job, out)
+}
+
+struct LinkSpec {
+    label: Range<usize>,
+    dest: String,
+    title: String,
+    chars: Vec<Range<usize>>,
+}
+
+impl LinkSpec {
+    fn push_chars(&mut self, range: Range<usize>) {
+        if range.start >= range.end {
+            return;
+        }
+        if let Some(last) = self.chars.last_mut() {
+            if range.start <= last.end {
+                last.end = last.end.max(range.end);
+                return;
+            }
+        }
+        self.chars.push(range);
+    }
+
+    fn add_source_piece(&mut self, text: &str, piece: &Range<usize>, job_start: usize) {
+        let start = piece.start.max(self.label.start);
+        let end = piece.end.min(self.label.end);
+        if start >= end {
+            return;
+        }
+        let offset = text
+            .get(piece.start..start)
+            .map_or(0, |s| s.chars().count());
+        let len = text.get(start..end).map_or(0, |s| s.chars().count());
+        self.push_chars(job_start + offset..job_start + offset + len);
+    }
+
+    fn add_substitution(&mut self, source: &Range<usize>, job_start: usize, job_len: usize) {
+        if source.start < self.label.end && source.end > self.label.start {
+            self.push_chars(job_start..job_start + job_len);
+        }
+    }
+}
+
+fn append_source_piece(
+    job: &mut egui::text::LayoutJob,
+    link_specs: &mut [LinkSpec],
+    job_chars: &mut usize,
+    text: &str,
+    source: Range<usize>,
+    fmt: TextFormat,
+) {
+    if source.start >= source.end {
+        return;
+    }
+    let Some(s) = text.get(source.clone()) else {
+        return;
+    };
+    let start = *job_chars;
+    job.append(s, 0.0, fmt);
+    let len = s.chars().count();
+    for spec in link_specs.iter_mut() {
+        spec.add_source_piece(text, &source, start);
+    }
+    *job_chars += len;
+}
+
+fn append_substitution(
+    job: &mut egui::text::LayoutJob,
+    link_specs: &mut [LinkSpec],
+    job_chars: &mut usize,
+    source: &Range<usize>,
+    s: &str,
+    fmt: TextFormat,
+) {
+    if s.is_empty() {
+        return;
+    }
+    let start = *job_chars;
+    job.append(s, 0.0, fmt);
+    let len = s.chars().count();
+    for spec in link_specs.iter_mut() {
+        spec.add_substitution(source, start, len);
+    }
+    *job_chars += len;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -712,6 +826,7 @@ fn inline_job_impl(
     hide_markers: bool,
     mut map: Option<&mut Vec<Range<usize>>>,
     marks: Option<&SearchHighlights<'_>>,
+    links_out: Option<&mut Vec<links::InlineLink>>,
 ) -> egui::text::LayoutJob {
     let p = &theme.palette;
     let start = content.start.min(text.len());
@@ -736,7 +851,9 @@ fn inline_job_impl(
     };
 
     let spans = liltmd_core::inline::parse_inlines(text, &(start..end));
-    for span in spans {
+    let collect_links = links_out.is_some();
+    let mut link_specs: Vec<LinkSpec> = Vec::new();
+    for span in &spans {
         use liltmd_core::inline::InlineKind as K;
         let r = span.range.clone();
         if r.start >= r.end || r.end > end {
@@ -825,20 +942,31 @@ fn inline_job_impl(
                     }
                 }
             }
-            K::Link { .. } => {
+            K::Link { dest, title } => {
                 if let Some(idx) = raw.find("](") {
                     let m1 = r.start..r.start + 1;
                     let text_end = r.start + idx;
                     let m2 = text_end..r.end;
                     set_style(&mut runs, m1.clone(), marker_style);
                     set_style(&mut runs, m2.clone(), marker_style);
+                    if hide_markers {
+                        hidden.push(m1);
+                        hidden.push(m2);
+                    }
+                    if collect_links && !links::classify(dest).is_actionable() {
+                        continue;
+                    }
                     set_style(&mut runs, r.start + 1..text_end, |st| {
                         st.color = p.link;
                         st.underline = true;
                     });
-                    if hide_markers {
-                        hidden.push(m1);
-                        hidden.push(m2);
+                    if collect_links {
+                        link_specs.push(LinkSpec {
+                            label: r.start + 1..text_end,
+                            dest: dest.clone(),
+                            title: title.clone(),
+                            chars: Vec::new(),
+                        });
                     }
                 }
             }
@@ -908,9 +1036,9 @@ fn inline_job_impl(
         merged_hidden.push(h);
     }
     let mut math_ranges: Vec<(Range<usize>, String)> = Vec::new();
-    for span in liltmd_core::inline::parse_inlines(text, &(start..end)) {
+    for span in &spans {
         if matches!(
-            span.kind,
+            &span.kind,
             liltmd_core::inline::InlineKind::InlineMath
                 | liltmd_core::inline::InlineKind::DisplayMath
         ) {
@@ -929,12 +1057,7 @@ fn inline_job_impl(
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap_width;
     let mut pos = start;
-    let append = |job: &mut egui::text::LayoutJob, s: &str, style: &RStyle, mark: Option<bool>| {
-        if s.is_empty() {
-            return;
-        }
-        job.append(s, 0.0, text_format_for(typo, theme, style, mark));
-    };
+    let mut job_chars = 0usize;
 
     while pos < end {
         // Skip hidden ranges.
@@ -969,10 +1092,26 @@ fn inline_job_impl(
                 }
                 if marks.is_some() {
                     for (piece, mark) in marked_pieces(text, pos..mr.start, marks) {
-                        append(&mut job, &text[piece], &run.style, mark);
+                        let fmt = text_format_for(typo, theme, &run.style, mark);
+                        append_source_piece(
+                            &mut job,
+                            &mut link_specs,
+                            &mut job_chars,
+                            text,
+                            piece,
+                            fmt,
+                        );
                     }
                 } else {
-                    append(&mut job, &text[pos..mr.start], &run.style, None);
+                    let fmt = text_format_for(typo, theme, &run.style, None);
+                    append_source_piece(
+                        &mut job,
+                        &mut link_specs,
+                        &mut job_chars,
+                        text,
+                        pos..mr.start,
+                        fmt,
+                    );
                 }
             }
             let mut math_style = run.style.clone();
@@ -985,7 +1124,15 @@ fn inline_job_impl(
                 }
             }
             let math_mark = mark_for_range(text, marks, mr);
-            append(&mut job, uni.as_str(), &math_style, math_mark);
+            let fmt = text_format_for(typo, theme, &math_style, math_mark);
+            append_substitution(
+                &mut job,
+                &mut link_specs,
+                &mut job_chars,
+                mr,
+                uni.as_str(),
+                fmt,
+            );
             pos = mr.end.min(end);
             continue;
         }
@@ -1000,12 +1147,28 @@ fn inline_job_impl(
         }
         if marks.is_some() {
             for (piece, mark) in marked_pieces(text, pos..seg_end, marks) {
-                append(&mut job, &text[piece], &run.style, mark);
+                let fmt = text_format_for(typo, theme, &run.style, mark);
+                append_source_piece(&mut job, &mut link_specs, &mut job_chars, text, piece, fmt);
             }
         } else {
-            append(&mut job, &text[pos..seg_end], &run.style, None);
+            let fmt = text_format_for(typo, theme, &run.style, None);
+            append_source_piece(
+                &mut job,
+                &mut link_specs,
+                &mut job_chars,
+                text,
+                pos..seg_end,
+                fmt,
+            );
         }
         pos = seg_end;
+    }
+    if let Some(out) = links_out {
+        out.extend(link_specs.into_iter().map(|spec| links::InlineLink {
+            dest: spec.dest,
+            title: spec.title,
+            chars: spec.chars,
+        }));
     }
     job
 }
@@ -1048,6 +1211,31 @@ fn inline_galley_with_marks(
         marks,
     );
     ui.fonts_mut(|f| f.layout_job(job))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inline_galley_with_marks_and_links(
+    ui: &Ui,
+    text: &str,
+    content: &Range<usize>,
+    theme: &Theme,
+    typo: &TypographySettings,
+    base: &InlineBase,
+    wrap_width: f32,
+    hide_markers: bool,
+    marks: Option<&SearchHighlights<'_>>,
+) -> (Arc<egui::Galley>, Vec<links::InlineLink>) {
+    let (job, links) = inline_job_with_marks_and_links(
+        text,
+        content,
+        theme,
+        typo,
+        base,
+        wrap_width,
+        hide_markers,
+        marks,
+    );
+    (ui.fonts_mut(|f| f.layout_job(job)), links)
 }
 
 /// Apply search highlights to a laid-out source-editor galley for only the
@@ -1606,6 +1794,7 @@ enum CardText {
     Code,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_card_text(
     ui: &mut Ui,
     ctx: &mut RenderCtx,
@@ -1616,7 +1805,8 @@ fn paint_card_text(
     text: &str,
     content: &Range<usize>,
     kind: CardText,
-) {
+    links: &[links::InlineLink],
+) -> Option<String> {
     let map = || match kind {
         CardText::Inline => {
             let base = InlineBase::body(ctx.theme, ctx.typo, false);
@@ -1665,6 +1855,7 @@ fn paint_card_text(
         crate::workspace::Pane::Visual
     };
     paint_mirror(ui, &mut galley, ctx.selection.mirror(pane), content, map);
+    let mut clicked = None;
     if ctx.mode == RenderMode::Preview {
         let id = ui.next_auto_id();
         ui.skip_ahead_auto_ids(1);
@@ -1679,13 +1870,15 @@ fn paint_card_text(
             ui,
             &response,
             pos,
-            galley,
+            Arc::clone(&galley),
             color,
             Stroke::NONE,
         );
+        clicked = links::interact(ui, &response, pos, &galley, links);
     } else {
         painter.galley(pos, galley, color);
     }
+    clicked
 }
 
 fn render_inline_block(
@@ -1698,19 +1891,29 @@ fn render_inline_block(
     width: f32,
     marks: Option<&SearchHighlights<'_>>,
 ) -> BlockOutput {
-    let hide = ctx.mode == RenderMode::Preview || !ctx.show_markers;
-    let mut galley = inline_galley_with_marks(
-        ui, text, content, ctx.theme, ctx.typo, &base, width, hide, marks,
-    );
+    let preview = ctx.mode == RenderMode::Preview;
+    let hide = preview || !ctx.show_markers;
+    let (mut galley, links) = if preview {
+        inline_galley_with_marks_and_links(
+            ui, text, content, ctx.theme, ctx.typo, &base, width, hide, marks,
+        )
+    } else {
+        (
+            inline_galley_with_marks(
+                ui, text, content, ctx.theme, ctx.typo, &base, width, hide, marks,
+            ),
+            Vec::new(),
+        )
+    };
     let map = || inline_job_mapped(text, content, ctx.theme, ctx.typo, &base, width, hide).1;
-    let pane = if ctx.mode == RenderMode::Preview {
+    let pane = if preview {
         crate::workspace::Pane::Preview
     } else {
         crate::workspace::Pane::Visual
     };
     paint_mirror(ui, &mut galley, ctx.selection.mirror(pane), content, map);
     let size = galley.size();
-    let sense = if ctx.mode == RenderMode::Preview {
+    let sense = if preview {
         Sense::click_and_drag()
     } else {
         Sense::click()
@@ -1721,16 +1924,19 @@ fn render_inline_block(
         height: rect.height(),
         ..Default::default()
     };
-    if ctx.mode == RenderMode::Preview {
+    if preview {
         ctx.selection.label(ui, &response, rect.min, &galley, map);
         egui::text_selection::LabelSelectionState::label_text_selection(
             ui,
             &response,
             rect.min,
-            galley,
+            Arc::clone(&galley),
             base.color,
             Stroke::NONE,
         );
+        if let Some(dest) = links::interact(ui, &response, rect.min, &galley, &links) {
+            out.open_links.push(dest);
+        }
     } else {
         ui.painter()
             .with_clip_rect(rect.intersect(ui.clip_rect()))
@@ -1982,7 +2188,7 @@ fn render_code_card(
         Stroke::new(1.0, p.code_border),
     );
     let origin = Pos2::new(rect.left() + pad_x, rect.top() + header_h + pad_y);
-    paint_card_text(
+    let _ = paint_card_text(
         ui,
         ctx,
         &painter,
@@ -1992,6 +2198,7 @@ fn render_code_card(
         text,
         &cb.content,
         CardText::Code,
+        &[],
     );
 
     let mut out = BlockOutput {
@@ -2376,8 +2583,9 @@ fn render_table(
         }
         let mut x = row_x;
         for (c, &col_width) in col_w.iter().enumerate() {
-            let galley = match row.cells.get(c) {
-                Some(cell) => table::layout_cell_galley_with_marks(
+            let preview = ctx.mode == RenderMode::Preview;
+            let (galley, cell_links) = match row.cells.get(c) {
+                Some(cell) if preview => table::layout_cell_galley_with_marks_and_links(
                     ui,
                     text,
                     &cell.content,
@@ -2388,14 +2596,31 @@ fn render_table(
                     true,
                     marks,
                 ),
-                None => table::layout_empty_cell_galley(ui, base, ctx.theme),
+                Some(cell) => (
+                    table::layout_cell_galley_with_marks(
+                        ui,
+                        text,
+                        &cell.content,
+                        ctx.theme,
+                        ctx.typo,
+                        base,
+                        f32::INFINITY,
+                        true,
+                        marks,
+                    ),
+                    Vec::new(),
+                ),
+                None => (
+                    table::layout_empty_cell_galley(ui, base, ctx.theme),
+                    Vec::new(),
+                ),
             };
             let align = table.alignments.get(c).copied().unwrap_or(Alignment::None);
             let cell_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(col_width, row_h));
             let saved_clip = ui.clip_rect();
             ui.shrink_clip_rect(cell_rect);
             let cell_painter = ui.painter().with_clip_rect(ui.clip_rect());
-            paint_table_cell(
+            if let Some(dest) = paint_table_cell(
                 ui,
                 ctx,
                 &cell_painter,
@@ -2405,7 +2630,10 @@ fn render_table(
                 pad_x,
                 text,
                 &row.cells.get(c).map_or(0..0, |cell| cell.content.clone()),
-            );
+                &cell_links,
+            ) {
+                out.open_links.push(dest);
+            }
             ui.set_clip_rect(saved_clip);
             x += col_width;
         }
@@ -2432,6 +2660,7 @@ fn render_table(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_table_cell(
     ui: &mut Ui,
     ctx: &mut RenderCtx,
@@ -2442,7 +2671,8 @@ fn paint_table_cell(
     pad_x: f32,
     text: &str,
     content: &Range<usize>,
-) {
+    links: &[links::InlineLink],
+) -> Option<String> {
     let g = galley.size();
     let x = match align {
         Alignment::Center => rect.center().x - g.x / 2.0,
@@ -2460,7 +2690,8 @@ fn paint_table_cell(
         text,
         content,
         CardText::Inline,
-    );
+        links,
+    )
 }
 
 fn render_footnote_def(
@@ -2609,7 +2840,7 @@ fn render_frontmatter(
             marks,
         );
         let key_w = key_galley.size().x;
-        paint_card_text(
+        let _ = paint_card_text(
             ui,
             ctx,
             &painter,
@@ -2622,6 +2853,7 @@ fn render_frontmatter(
             text,
             &entry.key_range,
             CardText::Verbatim,
+            &[],
         );
         let max_val_w = (width - pad * 3.0 - key_w).max(60.0);
         let val_galley = marked_label_galley(
@@ -2635,7 +2867,7 @@ fn render_frontmatter(
             ctx.theme,
             marks,
         );
-        paint_card_text(
+        let _ = paint_card_text(
             ui,
             ctx,
             &painter,
@@ -2648,6 +2880,7 @@ fn render_frontmatter(
             text,
             &entry.value_range,
             CardText::Verbatim,
+            &[],
         );
         y += row_h;
     }
@@ -2702,7 +2935,7 @@ fn render_raw_card(
         FontId::new(10.5, fonts::ui_semibold()),
         p.text_tertiary,
     );
-    paint_card_text(
+    let _ = paint_card_text(
         ui,
         ctx,
         &painter,
@@ -2712,6 +2945,7 @@ fn render_raw_card(
         text,
         content,
         CardText::Verbatim,
+        &[],
     );
     let mut out = BlockOutput {
         rect,

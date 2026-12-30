@@ -86,6 +86,12 @@ cargo fmt --all -- --check
 
 Document tabs sit below the menus. Select **+** to start a document, or middle-click a tab to close it. When tabs overflow, the row scrolls to show the document you select.
 
+In **Preview**, click a web or email link to open it, or a heading link to jump within the document. A link like `guide.md#setup` opens the Markdown file in a tab and jumps to the heading. Relative links work in the saved document's folder and its subfolders.
+
+Preview sends local `file:///` links for GIF, PNG, JPEG, WebP, MP4, and WebM files to your browser. It blocks links to programs and network file shares.
+
+Drag across text, including links, to select it. Choose **Copy** for the rendered text or **Find** to put it in the search box. Press `Esc` to dismiss the selection toolbar.
+
 In **Settings**, choose a category on the left or use the selector at the top in smaller windows.
 
 | To change | Go to | Font choices |

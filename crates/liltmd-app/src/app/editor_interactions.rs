@@ -21,6 +21,406 @@ fn key(key: egui::Key, modifiers: Modifiers) -> Event {
 }
 
 #[test]
+fn preview_selection_actions_use_rendered_text_and_leave_markdown_untouched() {
+    let markdown = "**café** and [tea](https://example.org)";
+    for action in ["Copy", "Find", "Escape"] {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.apply_preset("Reading");
+        app.cfg.sync_selection = action != "Find";
+        app.search.regex = true;
+        app.docs.push(OpenDoc::new_untitled(markdown));
+        let mut preview = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 300.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show_pane(ui, Pane::Preview),
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let start = pos2(45., 36.);
+        let end = pos2(205., 36.);
+        preview(vec![]);
+        preview(vec![Event::PointerMoved(start), button(start, true)]);
+        let dragging = preview(vec![Event::PointerMoved(end)]);
+        assert!(!painted_text(&dragging).any(|t| t.galley.text() == "Copy"));
+        preview(vec![button(end, false)]);
+        preview(vec![]);
+        let toolbar = preview(vec![]);
+        let target = painted_text(&toolbar)
+            .find(|t| t.galley.text() == if action == "Escape" { "Copy" } else { action })
+            .expect("selection actions should appear after release")
+            .visual_bounding_rect()
+            .center();
+        if action == "Escape" {
+            preview(vec![key(Key::Escape, Modifiers::NONE)]);
+            assert!(!painted_text(&preview(vec![])).any(|t| t.galley.text() == "Copy"));
+        } else {
+            preview(vec![Event::PointerMoved(target), button(target, true)]);
+            let out = preview(vec![button(target, false)]);
+            if action == "Copy" {
+                assert!(out.platform_output.commands.iter().any(|cmd| {
+                    matches!(cmd, egui::OutputCommand::CopyText(s) if s == "café and tea")
+                }));
+            } else {
+                assert!(app.sidebar_visible && app.sidebar_tab == SidebarTab::Find);
+                assert_eq!(app.search.query, "café and tea");
+                assert!(!app.search.show_replace && !app.search.regex);
+            }
+        }
+        assert_eq!(app.docs[0].doc.text(), markdown);
+    }
+}
+
+fn preview_shape<'a>(output: &'a FullOutput, contains: &str) -> &'a egui::epaint::TextShape {
+    painted_text(output)
+        .find(|t| t.galley.text().contains(contains))
+        .unwrap_or_else(|| panic!("missing preview text containing {contains:?}"))
+}
+
+fn preview_char_index(shape: &egui::epaint::TextShape, needle: &str) -> usize {
+    let byte = shape
+        .galley
+        .text()
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} not in {:?}", shape.galley.text()));
+    shape.galley.text()[..byte].chars().count()
+}
+
+fn preview_cursor(shape: &egui::epaint::TextShape, char_index: usize) -> Pos2 {
+    shape.pos
+        + shape
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(char_index))
+            .center()
+            .to_vec2()
+}
+
+fn preview_frame(
+    ctx: &egui::Context,
+    app: &mut LiltMdApp,
+    time: &mut f64,
+    events: Vec<Event>,
+) -> FullOutput {
+    *time += 1.0 / 60.0;
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 640.))),
+        time: Some(*time),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        app.handle_shortcuts(ui.ctx());
+        app.show_central(ui);
+    });
+    out.textures_delta.clear();
+    out
+}
+
+fn preview_click(ctx: &egui::Context, app: &mut LiltMdApp, time: &mut f64, pos: Pos2) {
+    preview_frame(ctx, app, time, vec![Event::PointerMoved(pos)]);
+    preview_frame(ctx, app, time, vec![]);
+    preview_frame(
+        ctx,
+        app,
+        time,
+        vec![Event::PointerMoved(pos), button(pos, true)],
+    );
+    preview_frame(ctx, app, time, vec![button(pos, false)]);
+    preview_frame(ctx, app, time, vec![]);
+}
+
+fn preview_drag(
+    ctx: &egui::Context,
+    app: &mut LiltMdApp,
+    time: &mut f64,
+    start: Pos2,
+    end: Pos2,
+) -> FullOutput {
+    preview_frame(ctx, app, time, vec![Event::PointerMoved(start)]);
+    preview_frame(ctx, app, time, vec![]);
+    preview_frame(
+        ctx,
+        app,
+        time,
+        vec![Event::PointerMoved(start), button(start, true)],
+    );
+    for step in 1..=6 {
+        let t = step as f32 / 6.0;
+        let pos = start + (end - start) * t;
+        preview_frame(ctx, app, time, vec![Event::PointerMoved(pos)]);
+    }
+    preview_frame(ctx, app, time, vec![]);
+    preview_frame(ctx, app, time, vec![Event::PointerMoved(end)]);
+    preview_frame(ctx, app, time, vec![]);
+    preview_frame(ctx, app, time, vec![button(end, false)]);
+    let mut out = preview_frame(ctx, app, time, vec![]);
+    for _ in 0..4 {
+        out = preview_frame(ctx, app, time, vec![]);
+    }
+    out
+}
+
+fn preview_toolbar_labels(output: &FullOutput) -> Vec<String> {
+    painted_text(output)
+        .map(|t| t.galley.text().to_string())
+        .collect()
+}
+
+fn preview_click_toolbar(
+    ctx: &egui::Context,
+    app: &mut LiltMdApp,
+    time: &mut f64,
+    output: &FullOutput,
+    label: &str,
+) -> FullOutput {
+    let pos = painted_text(output)
+        .find(|t| t.galley.text() == label)
+        .unwrap_or_else(|| panic!("missing {label:?} in {:?}", preview_toolbar_labels(output)))
+        .visual_bounding_rect()
+        .center();
+    preview_frame(
+        ctx,
+        app,
+        time,
+        vec![Event::PointerMoved(pos), button(pos, true)],
+    );
+    preview_frame(ctx, app, time, vec![button(pos, false)])
+}
+
+#[test]
+fn preview_multiword_drag_shows_actions_in_central_view() {
+    let cases = [
+        (
+            "alpha beta gamma delta",
+            "alpha",
+            0usize,
+            "beta",
+            4usize,
+            "alpha beta",
+            "Copy",
+            false,
+        ),
+        (
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta",
+            "theta",
+            0usize,
+            "omega",
+            5usize,
+            "theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega",
+            "Copy",
+            true,
+        ),
+        (
+            "alpha beta\n\nsecond paragraph words\n\nthird paragraph",
+            "beta",
+            0usize,
+            "paragraph",
+            9usize,
+            "beta\n\nsecond paragraph",
+            "Find",
+            false,
+        ),
+    ];
+    for (markdown, start_needle, start_offset, end_needle, end_offset, expected, action, wrapped) in
+        cases
+    {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = screenshot_app(&ctx, dir.path());
+        app.apply_preset("Reading");
+        app.docs.push(OpenDoc::new_untitled(markdown));
+        let mut time = 0.0;
+        preview_frame(&ctx, &mut app, &mut time, vec![]);
+        let out = preview_frame(&ctx, &mut app, &mut time, vec![]);
+        let start_shape = preview_shape(&out, start_needle).clone();
+        let end_shape = preview_shape(&out, end_needle).clone();
+        let start = preview_cursor(
+            &start_shape,
+            preview_char_index(&start_shape, start_needle) + start_offset,
+        ) + vec2(1., 0.);
+        let end = preview_cursor(
+            &end_shape,
+            preview_char_index(&end_shape, end_needle) + end_offset,
+        ) - vec2(1., 0.);
+        if wrapped {
+            assert!(start_shape.galley.rows.len() > 1);
+            assert!(end.y > start.y, "wrapped selection should span rows");
+        }
+        // Leave an egui label selection behind, as a earlier click or
+        // single-word selection would. egui 0.38 must still report this drag.
+        preview_click(
+            &ctx,
+            &mut app,
+            &mut time,
+            preview_cursor(
+                &start_shape,
+                preview_char_index(&start_shape, start_needle) + 1,
+            ),
+        );
+        for _ in 0..25 {
+            preview_frame(&ctx, &mut app, &mut time, vec![]);
+        }
+        let released = preview_drag(&ctx, &mut app, &mut time, start, end);
+        let labels = preview_toolbar_labels(&released);
+        assert!(
+            labels.iter().any(|t| t == "Copy") && labels.iter().any(|t| t == "Find"),
+            "{markdown:?}: missing selection actions in {labels:?}"
+        );
+        let keyboard = preview_frame(&ctx, &mut app, &mut time, vec![Event::Copy]);
+        assert!(
+            keyboard
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == expected)),
+            "{markdown:?}: {:?}",
+            keyboard.platform_output.commands
+        );
+        let action_out = preview_click_toolbar(&ctx, &mut app, &mut time, &released, action);
+        if action == "Copy" {
+            assert!(
+                action_out
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == expected)),
+                "{markdown:?}: {:?}",
+                action_out.platform_output.commands
+            );
+        } else {
+            assert!(app.sidebar_visible && app.sidebar_tab == SidebarTab::Find);
+            assert_eq!(app.search.query, expected);
+            assert!(!app.search.show_replace && !app.search.regex);
+        }
+        assert_eq!(app.docs[0].doc.text(), markdown);
+    }
+}
+
+#[test]
+fn preview_single_word_and_following_multiword_drag_both_show_actions() {
+    let markdown = "alpha beta gamma delta epsilon zeta eta theta";
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("Reading");
+    app.docs.push(OpenDoc::new_untitled(markdown));
+    let mut time = 0.0;
+    preview_frame(&ctx, &mut app, &mut time, vec![]);
+    let out = preview_frame(&ctx, &mut app, &mut time, vec![]);
+    let shape = preview_shape(&out, "alpha").clone();
+    let index = |needle: &str| preview_char_index(&shape, needle);
+    let beta = preview_cursor(&shape, index("beta") + 1);
+    // Select one word with a realistic double-click.
+    preview_frame(&ctx, &mut app, &mut time, vec![Event::PointerMoved(beta)]);
+    preview_frame(&ctx, &mut app, &mut time, vec![]);
+    preview_frame(
+        &ctx,
+        &mut app,
+        &mut time,
+        vec![Event::PointerMoved(beta), button(beta, true)],
+    );
+    preview_frame(&ctx, &mut app, &mut time, vec![button(beta, false)]);
+    preview_frame(&ctx, &mut app, &mut time, vec![button(beta, true)]);
+    preview_frame(&ctx, &mut app, &mut time, vec![button(beta, false)]);
+    let mut word = preview_frame(&ctx, &mut app, &mut time, vec![]);
+    for _ in 0..4 {
+        word = preview_frame(&ctx, &mut app, &mut time, vec![]);
+    }
+    let labels = preview_toolbar_labels(&word);
+    assert!(
+        labels.iter().any(|t| t == "Copy") && labels.iter().any(|t| t == "Find"),
+        "single word: {labels:?}"
+    );
+    let copied = preview_frame(&ctx, &mut app, &mut time, vec![Event::Copy]);
+    assert!(copied
+        .platform_output
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == "beta")));
+    // Pause beyond the double-click interval, then drag two words. The
+    // single-word label selection is still registered with egui here.
+    for _ in 0..30 {
+        preview_frame(&ctx, &mut app, &mut time, vec![]);
+    }
+    let start = preview_cursor(&shape, index("gamma")) + vec2(1., 0.);
+    let end = preview_cursor(&shape, index("delta") + 5) - vec2(1., 0.);
+    let released = preview_drag(&ctx, &mut app, &mut time, start, end);
+    let labels = preview_toolbar_labels(&released);
+    assert!(
+        labels.iter().any(|t| t == "Copy") && labels.iter().any(|t| t == "Find"),
+        "multiword after single word: {labels:?}"
+    );
+    let copied = preview_click_toolbar(&ctx, &mut app, &mut time, &released, "Copy");
+    assert!(copied
+        .platform_output
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == "gamma delta")));
+    assert_eq!(app.docs[0].doc.text(), markdown);
+}
+
+#[test]
+fn preview_drag_release_coalesced_with_last_move_still_shows_actions() {
+    let markdown = "alpha beta gamma delta";
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = screenshot_app(&ctx, dir.path());
+    app.apply_preset("Reading");
+    app.docs.push(OpenDoc::new_untitled(markdown));
+    let mut time = 0.0;
+    preview_frame(&ctx, &mut app, &mut time, vec![]);
+    let out = preview_frame(&ctx, &mut app, &mut time, vec![]);
+    let shape = preview_shape(&out, "alpha").clone();
+    let start = preview_cursor(&shape, preview_char_index(&shape, "alpha")) + vec2(1., 0.);
+    let end = preview_cursor(&shape, preview_char_index(&shape, "beta") + 4) - vec2(1., 0.);
+    preview_click(&ctx, &mut app, &mut time, start);
+    for _ in 0..25 {
+        preview_frame(&ctx, &mut app, &mut time, vec![]);
+    }
+    preview_frame(&ctx, &mut app, &mut time, vec![Event::PointerMoved(start)]);
+    preview_frame(&ctx, &mut app, &mut time, vec![]);
+    preview_frame(
+        &ctx,
+        &mut app,
+        &mut time,
+        vec![Event::PointerMoved(start), button(start, true)],
+    );
+    // The last drag movement and the pointer release can arrive in one frame.
+    preview_frame(
+        &ctx,
+        &mut app,
+        &mut time,
+        vec![Event::PointerMoved(end), button(end, false)],
+    );
+    assert!(
+        ctx.has_requested_repaint(),
+        "release must schedule the pass that shows the toolbar"
+    );
+    let mut released = preview_frame(&ctx, &mut app, &mut time, vec![]);
+    for _ in 0..4 {
+        released = preview_frame(&ctx, &mut app, &mut time, vec![]);
+    }
+    let labels = preview_toolbar_labels(&released);
+    assert!(
+        labels.iter().any(|t| t == "Copy") && labels.iter().any(|t| t == "Find"),
+        "coalesced release: {labels:?}"
+    );
+    let copied = preview_click_toolbar(&ctx, &mut app, &mut time, &released, "Copy");
+    assert!(copied
+        .platform_output
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(s) if s == "alpha beta")));
+    assert_eq!(app.docs[0].doc.text(), markdown);
+}
+
+#[test]
 fn block_handle_has_visible_keyboard_focus_and_moves() {
     let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();

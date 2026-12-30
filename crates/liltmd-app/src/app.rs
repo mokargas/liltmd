@@ -297,6 +297,8 @@ impl LiltMdApp {
     ) -> Self {
         fonts::install_with_ui_font(&cc.egui_ctx, cfg.ui_font);
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        cc.egui_ctx
+            .add_plugin(crate::selection::PreviewText::default());
         let auto = automation;
         if let Some(a) = &auto {
             if let Some(t) = a.theme {
@@ -615,8 +617,7 @@ impl LiltMdApp {
                 .map(|p| config::same_path(p, &path))
                 .unwrap_or(false)
         }) {
-            self.active = idx;
-            self.sync.reset(0);
+            self.switch_doc(idx);
             return Ok(());
         }
         let loaded = files::load_file(&path).map_err(|e| e.to_string())?;
@@ -1768,10 +1769,10 @@ impl LiltMdApp {
         }
         let doc = &self.docs[self.active];
         self.sync.selection.bind(
-            self.active_view
-                .filter(|_| self.cfg.sync_selection && doc.parsed_is_current()),
+            self.active_view,
             doc.doc.id,
             doc.doc.revision(),
+            self.cfg.sync_selection && doc.parsed_is_current(),
         );
         let search = crate::rich::SearchHighlights::new(
             &self.search.matches,
@@ -1823,7 +1824,7 @@ impl LiltMdApp {
                 );
             }
             Pane::Preview => {
-                views::preview::show(
+                let link = views::preview::show(
                     ui,
                     &self.theme,
                     &self.cfg.typography,
@@ -1832,6 +1833,46 @@ impl LiltMdApp {
                     &self.parse_service,
                     &search,
                 );
+                let viewport = self.docs[self.active]
+                    .preview
+                    .viewport
+                    .unwrap_or(ui.max_rect());
+                if let Some(query) = self.sync.selection.preview_actions(
+                    ui,
+                    &self.theme,
+                    self.menu_popup_frame(),
+                    viewport,
+                ) {
+                    self.search.query = query;
+                    self.search.regex = false;
+                    self.search.whole_word = false;
+                    self.search.active = 0;
+                    self.search.dirty = true;
+                    self.open_find(false);
+                }
+                if let Some((relative, fragment)) = link {
+                    let Some(dir) = self.docs[self.active]
+                        .doc
+                        .path
+                        .as_deref()
+                        .and_then(Path::parent)
+                    else {
+                        self.toast(
+                            ToastKind::Info,
+                            "Save this document before opening relative links.",
+                        );
+                        return;
+                    };
+                    let path = dir.join(relative);
+                    match self.open_path(&path, false) {
+                        Ok(()) => self.sync.pending_fragment = fragment,
+                        Err(err) => self.toast(
+                            ToastKind::Error,
+                            format!("Could not open {}: {err}", path.display()),
+                        ),
+                    }
+                    ui.ctx().request_repaint();
+                }
             }
             Pane::Outline => {
                 if let Some(byte) =

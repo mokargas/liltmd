@@ -15,7 +15,10 @@ use liltmd_core::markdown::{TableBlock, TableRow};
 use crate::fonts;
 use crate::theme::{Theme, TypographySettings};
 
-use super::{inline_galley, inline_galley_with_marks, BaseKind, InlineBase, SearchHighlights};
+use super::{
+    inline_galley, inline_galley_with_marks, inline_galley_with_marks_and_links, BaseKind,
+    InlineBase, SearchHighlights,
+};
 
 pub(crate) const PAD_X: f32 = 10.0;
 const PAD_Y_VISUAL: f32 = 6.0;
@@ -151,6 +154,33 @@ pub(crate) fn layout_cell_galley_with_marks(
 ) -> Arc<egui::Galley> {
     record_layout();
     inline_galley_with_marks(
+        ui,
+        text,
+        content,
+        theme,
+        typo,
+        base,
+        wrap_width,
+        hide_markers,
+        marks,
+    )
+}
+
+/// Build a cell galley with search marks and Preview link regions.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_cell_galley_with_marks_and_links(
+    ui: &Ui,
+    text: &str,
+    content: &Range<usize>,
+    theme: &Theme,
+    typo: &TypographySettings,
+    base: &InlineBase,
+    wrap_width: f32,
+    hide_markers: bool,
+    marks: Option<&SearchHighlights<'_>>,
+) -> (Arc<egui::Galley>, Vec<super::links::InlineLink>) {
+    record_layout();
+    inline_galley_with_marks_and_links(
         ui,
         text,
         content,

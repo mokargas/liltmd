@@ -1,17 +1,56 @@
 //! Only the active pane owns an editable selection. Other panes paint a copy
 //! of its byte range without changing focus, clipboard contents or cursors.
-use crate::workspace::Pane;
-use eframe::egui::{self, text::CCursor, text_selection::CCursorRange, Galley, Ui};
+use crate::{theme::Theme, widgets, workspace::Pane};
+use eframe::egui::{self, text::CCursor, text_selection::CCursorRange, Galley, Rect, Ui};
 use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
 pub struct SelectionSync {
     owner: Option<Pane>,
+    mirror_enabled: bool,
     snapshot: (u64, u64),
     bytes: Option<Range<usize>>,
     anchor: Option<Endpoint>,
     primary: Option<Endpoint>,
     closest: Option<(f32, Endpoint)>,
+    toolbar: Option<PreviewToolbar>,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewToolbar {
+    text: String,
+    selection: Rect,
+    bounds: Rect,
+}
+
+// Registered after egui's label selection plugin. Its settled text is exactly
+// what Ctrl+C copies, including line breaks across multiple rendered labels.
+#[derive(Default)]
+pub struct PreviewText {
+    capture: bool,
+    settled: Option<String>,
+}
+
+impl egui::Plugin for PreviewText {
+    fn debug_name(&self) -> &'static str {
+        "PreviewText"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        self.settled = None;
+        if !std::mem::take(&mut self.capture) {
+            return;
+        }
+        self.settled = ui.ctx().output(|out| {
+            out.commands.iter().rev().find_map(|cmd| match cmd {
+                egui::OutputCommand::TextSelectionSettled(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        if self.settled.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 // At a hidden marker the end of the previous glyph and the beginning of
@@ -20,12 +59,13 @@ pub struct SelectionSync {
 struct Endpoint {
     label: egui::Id,
     cursor: CCursor,
+    rect: Rect,
     before: usize,
     after: usize,
 }
 
 impl SelectionSync {
-    pub fn bind(&mut self, owner: Option<Pane>, id: u64, revision: u64) {
+    pub fn bind(&mut self, owner: Option<Pane>, id: u64, revision: u64, mirror_enabled: bool) {
         if self.owner != owner || self.snapshot != (id, revision) {
             *self = Self {
                 owner,
@@ -33,10 +73,13 @@ impl SelectionSync {
                 ..Default::default()
             };
         }
+        self.mirror_enabled = mirror_enabled;
     }
 
     pub fn mirror(&self, pane: Pane) -> Option<Range<usize>> {
-        self.bytes.clone().filter(|_| self.owner != Some(pane))
+        self.bytes
+            .clone()
+            .filter(|_| self.mirror_enabled && self.owner != Some(pane))
     }
 
     pub fn report(&mut self, ui: &Ui, pane: Pane, bytes: Option<Range<usize>>) {
@@ -48,9 +91,34 @@ impl SelectionSync {
 
     pub fn begin_preview(&mut self, ui: &Ui) {
         self.closest = None;
-        if ui.input(|i| {
-            (i.pointer.primary_pressed() && !i.modifiers.shift) || i.key_pressed(egui::Key::Escape)
-        }) {
+        if let Some(toolbar) = &self.toolbar {
+            if ui.input(|i| {
+                i.key_pressed(egui::Key::Escape)
+                    || i.smooth_scroll_delta != egui::Vec2::ZERO
+                    || (i.pointer.any_pressed()
+                        && !i
+                            .pointer
+                            .interact_pos()
+                            .is_some_and(|p| toolbar.bounds.contains(p)))
+            }) {
+                self.toolbar = None;
+            }
+        }
+        let new_press = ui.input(|i| i.pointer.primary_pressed() && !i.modifiers.shift);
+        if new_press || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // egui 0.38 only marks a drag dirty when the cursor range changes
+            // after `cursor_for`. With an old selection still registered,
+            // `cursor_for` collapses it on press before `old_range` is read,
+            // so a plain drag never emits `TextSelectionSettled`. Start each
+            // new press from no egui label selection.
+            if new_press {
+                if let Some(plugin) = ui
+                    .ctx()
+                    .plugin_opt::<egui::text_selection::LabelSelectionState>()
+                {
+                    plugin.lock().clear_selection();
+                }
+            }
             self.anchor = None;
             self.primary = None;
             self.report(ui, Pane::Preview, None);
@@ -59,6 +127,7 @@ impl SelectionSync {
 
     pub fn end_preview(&mut self, ui: &Ui) {
         if let (Some(a), Some((_, b))) = (self.anchor, self.closest.take()) {
+            self.toolbar = None;
             self.primary = Some(b);
             let bytes = a.after.min(b.after)..a.before.max(b.before);
             let collapsed = a.label == b.label && a.cursor.index == b.cursor.index;
@@ -68,6 +137,95 @@ impl SelectionSync {
                 (!collapsed && !bytes.is_empty()).then_some(bytes),
             );
         }
+    }
+
+    /// Returns a Find query when requested. Keep the settled text through the
+    /// button press: egui clears its label selection before the button release.
+    pub fn preview_actions(
+        &mut self,
+        ui: &Ui,
+        theme: &Theme,
+        frame: egui::Frame,
+        viewport: Rect,
+    ) -> Option<String> {
+        use egui_phosphor::regular as ic;
+        if self.owner != Some(Pane::Preview) {
+            return None;
+        }
+        if let (Some(a), Some(b)) = (self.anchor, self.primary) {
+            if self.bytes.is_some() && !ui.input(|i| i.pointer.primary_down()) {
+                let text = ui.ctx().with_plugin(|plugin: &mut PreviewText| {
+                    plugin.capture = true;
+                    plugin.settled.take()
+                });
+                if let Some(text) = text.flatten() {
+                    self.toolbar = Some(PreviewToolbar {
+                        text,
+                        selection: a.rect.union(b.rect),
+                        bounds: Rect::NOTHING,
+                    });
+                }
+            }
+        }
+        let toolbar = self.toolbar.as_mut()?;
+        let selection = toolbar.selection;
+        let gap = 6.0 * theme.unit();
+        let above = selection.top() - viewport.top()
+            >= theme.control_height() + frame.total_margin().sum().y + gap;
+        let (pivot, pos) = if above {
+            (
+                egui::Align2::CENTER_BOTTOM,
+                selection.center_top() - egui::vec2(0., gap),
+            )
+        } else {
+            (
+                egui::Align2::CENTER_TOP,
+                selection.center_bottom() + egui::vec2(0., gap),
+            )
+        };
+        let mut copy = false;
+        let mut find = false;
+        let area = egui::Area::new(egui::Id::new("preview-selection-toolbar"))
+            .order(egui::Order::Foreground)
+            .pivot(pivot)
+            .fixed_pos(pos)
+            .constrain_to(viewport)
+            .show(ui.ctx(), |ui| {
+                frame.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme.unit();
+                        copy = widgets::toolbar_button(
+                            ui,
+                            theme,
+                            ic::COPY,
+                            Some("Copy"),
+                            "Copy selected text",
+                            false,
+                        )
+                        .clicked();
+                        find = widgets::toolbar_button(
+                            ui,
+                            theme,
+                            ic::MAGNIFYING_GLASS,
+                            Some("Find"),
+                            "Find selected text",
+                            false,
+                        )
+                        .clicked();
+                    });
+                });
+            });
+        toolbar.bounds = area.response.rect;
+        if copy || find || (self.bytes.is_none() && ui.input(|i| i.pointer.any_released())) {
+            let text = self.toolbar.take()?.text;
+            if find {
+                return Some(text);
+            }
+            if copy {
+                ui.ctx().copy_text(text);
+            }
+        }
+        None
     }
 
     /// egui owns Preview's multi-label selection and copy handling, but does
@@ -83,16 +241,17 @@ impl SelectionSync {
         if self.owner != Some(Pane::Preview) {
             return;
         }
-        let (pointer, pressed, down, shift) = ui.input(|i| {
+        let (pointer, pressed, down, released, shift) = ui.input(|i| {
             (
                 i.pointer.interact_pos(),
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
+                i.pointer.primary_released(),
                 i.modifiers.shift,
             )
         });
         let granular = response.double_clicked() || response.triple_clicked();
-        let (distance, range) = if down || granular {
+        let (distance, range) = if down || released || granular {
             let Some(pointer) = pointer else { return };
             if (pressed && !response.hovered()) || (!pressed && self.anchor.is_none()) {
                 return;
@@ -148,6 +307,7 @@ impl SelectionSync {
         let endpoint = |cursor: CCursor| Endpoint {
             label: response.id,
             cursor,
+            rect: galley.pos_from_cursor(cursor).translate(pos.to_vec2()),
             before: cursor
                 .index
                 .0

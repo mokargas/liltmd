@@ -77,6 +77,8 @@ const LEGACY_BYTE_TOLERANCE: usize = 48;
 #[derive(Debug, Clone)]
 pub struct SyncState {
     pub selection: crate::selection::SelectionSync,
+    /// Heading to resolve once a linked document has finished parsing.
+    pub pending_fragment: Option<String>,
     pub enabled: bool,
     /// Current shared anchor (byte offset).
     pub anchor_byte: usize,
@@ -95,6 +97,7 @@ impl Default for SyncState {
     fn default() -> Self {
         Self {
             selection: Default::default(),
+            pending_fragment: None,
             enabled: true,
             anchor_byte: 0,
             driver: None,
@@ -180,6 +183,7 @@ impl SyncState {
     /// results, "go to definition" style actions). Source keeps exact-byte
     /// precision; block views scroll to the containing block's start.
     pub fn navigate_to(&mut self, byte: usize) {
+        self.pending_fragment = None;
         self.anchor_byte = byte;
         let target = ScrollTarget {
             anchor: ScrollAnchor::at(byte),
@@ -195,6 +199,7 @@ impl SyncState {
     /// Reset sync state (e.g. after switching documents).
     pub fn reset(&mut self, top_byte: usize) {
         self.selection = Default::default();
+        self.pending_fragment = None;
         self.anchor_byte = top_byte;
         self.pending = [None; 3];
         self.following = [None; 3];
